@@ -23,9 +23,6 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
-  outputFileTracingIncludes: {
-    "/**": ["./db/**/*.sql"],
-  },
   experimental: {
     serverActions: {
       bodySizeLimit: "8mb",

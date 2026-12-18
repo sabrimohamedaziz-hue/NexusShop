@@ -12,16 +12,16 @@ type AuditInput = {
 
 /**
  * Append an immutable audit record. The database rejects UPDATE and DELETE
- * statements against audit_logs.
+ * statements against audit_logs via trigger.
  */
-export function recordAudit(input: AuditInput): void {
+export async function recordAudit(input: AuditInput): Promise<void> {
   const actor = input.actorId
-    ? queryOne<{ email: string }>("SELECT email FROM users WHERE id = ?", [
+    ? await queryOne<{ email: string }>("SELECT email FROM users WHERE id = ?", [
         input.actorId,
       ])
     : undefined;
 
-  execute(
+  await execute(
     `INSERT INTO audit_logs
       (actor_id, actor_email, action, entity_type, entity_id, metadata, ip_address, user_agent)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

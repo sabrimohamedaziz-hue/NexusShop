@@ -20,11 +20,14 @@ export async function createSupportTicketAction(formData: FormData) {
     redirect("/contact?error=Fill%20in%20your%20name,%20a%20valid%20email,%20subject%20and%20message.");
   }
 
-  const recentCount = queryOne<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM support_tickets
-     WHERE lower(email) = ? AND created_at >= datetime('now', '-15 minutes')`,
-    [email],
-  )?.count ?? 0;
+  const recentCount =
+    (
+      await queryOne<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM support_tickets
+         WHERE LOWER(email) = ? AND created_at >= NOW() - INTERVAL '15 minutes'`,
+        [email],
+      )
+    )?.count ?? 0;
   if (recentCount >= 5) {
     redirect("/contact?error=You%20have%20opened%20several%20tickets%20recently.%20Please%20wait%20a%20few%20minutes.");
   }
@@ -32,37 +35,38 @@ export async function createSupportTicketAction(formData: FormData) {
   // Only attach an order when ownership matches the signed-in user or submitted email.
   const order = orderReference
     ? user
-      ? queryOne<{ id: number }>(
-          "SELECT id FROM orders WHERE order_number = ? AND (user_id = ? OR lower(customer_email) = ?)",
+      ? await queryOne<{ id: number }>(
+          "SELECT id FROM orders WHERE order_number = ? AND (user_id = ? OR LOWER(customer_email) = ?)",
           [orderReference, user.id, email],
         )
-      : queryOne<{ id: number }>(
-          "SELECT id FROM orders WHERE order_number = ? AND lower(customer_email) = ?",
+      : await queryOne<{ id: number }>(
+          "SELECT id FROM orders WHERE order_number = ? AND LOWER(customer_email) = ?",
           [orderReference, email],
         )
     : undefined;
   const meta = await getClientMeta();
   const number = ticketNumber();
   let ticketId = 0;
-  transaction(() => {
-    const ticket = execute(
+  await transaction(async () => {
+    const ticket = await execute(
       `INSERT INTO support_tickets (ticket_number, user_id, email, name, subject, priority, order_id)
-       VALUES (?, ?, ?, ?, ?, 'normal', ?)`,
+       VALUES (?, ?, ?, ?, ?, 'normal', ?)
+       RETURNING id`,
       [number, user?.id ?? null, email, name, subject, order?.id ?? null],
     );
     ticketId = ticket.lastInsertRowid;
-    execute(
+    await execute(
       `INSERT INTO support_messages (ticket_id, sender_user_id, sender_name, sender_type, message)
        VALUES (?, ?, ?, 'customer', ?)`,
       [ticketId, user?.id ?? null, name, message],
     );
     if (user) {
-      execute(
+      await execute(
         "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
         [user.id, "Support ticket created", `${number}: ${subject}`, `/account/support/${ticketId}`],
       );
     }
-    recordAudit({
+    await recordAudit({
       actorId: user?.id ?? null,
       action: "support.ticket.created",
       entityType: "support_ticket",
@@ -90,7 +94,7 @@ export async function customerReplyAction(formData: FormData) {
   if (!message) {
     redirect(`/account/support/${ticketId}?error=Write%20a%20message%20first.`);
   }
-  const ticket = queryOne<{ id: number; status: string; ticket_number: string }>(
+  const ticket = await queryOne<{ id: number; status: string; ticket_number: string }>(
     "SELECT id, status, ticket_number FROM support_tickets WHERE id = ? AND user_id = ?",
     [ticketId, user.id],
   );
@@ -100,17 +104,17 @@ export async function customerReplyAction(formData: FormData) {
   }
 
   const meta = await getClientMeta();
-  transaction(() => {
-    execute(
+  await transaction(async () => {
+    await execute(
       `INSERT INTO support_messages (ticket_id, sender_user_id, sender_name, sender_type, message)
        VALUES (?, ?, ?, 'customer', ?)`,
       [ticketId, user.id, user.name, message],
     );
-    execute(
-      "UPDATE support_tickets SET status = CASE WHEN status = 'waiting_customer' THEN 'open' ELSE status END, updated_at = datetime('now') WHERE id = ?",
+    await execute(
+      "UPDATE support_tickets SET status = CASE WHEN status = 'waiting_customer' THEN 'open' ELSE status END, updated_at = NOW() WHERE id = ?",
       [ticketId],
     );
-    recordAudit({
+    await recordAudit({
       actorId: user.id,
       action: "support.ticket.customer_replied",
       entityType: "support_ticket",

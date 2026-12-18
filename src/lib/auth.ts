@@ -52,24 +52,27 @@ type SessionRow = {
   last_login_at: string | null;
 };
 
-function buildUser(row: SessionRow): SessionUser {
-  const roles = queryAll<{ slug: string }>(
-    `SELECT r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? ORDER BY r.name`,
-    [row.user_id],
+async function buildUser(row: SessionRow): Promise<SessionUser> {
+  const roles = (
+    await queryAll<{ slug: string }>(
+      `SELECT r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? ORDER BY r.name`,
+      [row.user_id],
+    )
   ).map((item) => item.slug);
-  const permissions =
-    roles.includes(SUPER_ADMIN_ROLE)
-      ? queryAll<{ slug: string }>("SELECT slug FROM permissions").map(
-          (item) => item.slug,
-        )
-      : queryAll<{ slug: string }>(
+  const permissions = roles.includes(SUPER_ADMIN_ROLE)
+    ? (await queryAll<{ slug: string }>("SELECT slug FROM permissions")).map(
+        (item) => item.slug,
+      )
+    : (
+        await queryAll<{ slug: string }>(
           `SELECT DISTINCT p.slug
            FROM user_roles ur
            JOIN role_permissions rp ON rp.role_id = ur.role_id
            JOIN permissions p ON p.id = rp.permission_id
            WHERE ur.user_id = ?`,
           [row.user_id],
-        ).map((item) => item.slug);
+        )
+      ).map((item) => item.slug);
 
   return {
     id: row.user_id,
@@ -89,14 +92,14 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   const token = cookieStore.get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
-  const row = queryOne<SessionRow>(
+  const row = await queryOne<SessionRow>(
     `SELECT s.id, s.user_id, s.expires_at, s.last_seen_at, u.email, u.name, u.email_verified,
             u.account_status, u.created_at, u.last_login_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ?
        AND s.revoked_at IS NULL
-       AND s.expires_at > datetime('now')
+       AND s.expires_at > NOW()
        AND u.account_status = 'active'`,
     [hashToken(token)],
   );
@@ -107,9 +110,9 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
     row.last_seen_at.includes("T") ? row.last_seen_at : `${row.last_seen_at.replace(" ", "T")}Z`,
   );
   if (Number.isNaN(lastSeenMs) || Date.now() - lastSeenMs > 5 * 60 * 1000) {
-    execute("UPDATE sessions SET last_seen_at = datetime('now') WHERE id = ?", [row.id]);
+    await execute("UPDATE sessions SET last_seen_at = NOW() WHERE id = ?", [row.id]);
   }
-  return buildUser(row);
+  return await buildUser(row);
 });
 
 export async function getCurrentSessionTokenHash(): Promise<string | null> {
@@ -120,7 +123,7 @@ export async function getCurrentSessionTokenHash(): Promise<string | null> {
 
 export async function createSession(userId: number) {
   const token = randomToken(32);
-  const rawHours = Number(getSetting("session_hours", "168"));
+  const rawHours = Number(await getSetting("session_hours", "168"));
   const hours = Number.isFinite(rawHours) ? Math.max(1, Math.min(720, Math.trunc(rawHours))) : 168;
   const headerStore = await headers();
   const ip =
@@ -129,12 +132,12 @@ export async function createSession(userId: number) {
     null;
   const userAgent = headerStore.get("user-agent")?.slice(0, 500) ?? null;
 
-  execute(
+  await execute(
     `INSERT INTO sessions (user_id, token_hash, expires_at, ip_address, user_agent)
-     VALUES (?, ?, datetime('now', ?), ?, ?)`,
-    [userId, hashToken(token), `+${hours} hours`, ip, userAgent],
+     VALUES (?, ?, NOW() + (?)::interval, ?, ?)`,
+    [userId, hashToken(token), `${hours} hours`, ip, userAgent],
   );
-  execute("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [userId]);
+  await execute("UPDATE users SET last_login_at = NOW() WHERE id = ?", [userId]);
 
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE, token, {
@@ -150,8 +153,8 @@ export async function destroySession() {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
   if (token) {
-    execute(
-      "UPDATE sessions SET revoked_at = datetime('now') WHERE token_hash = ?",
+    await execute(
+      "UPDATE sessions SET revoked_at = NOW() WHERE token_hash = ?",
       [hashToken(token)],
     );
   }

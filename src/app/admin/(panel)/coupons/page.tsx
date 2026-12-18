@@ -29,14 +29,16 @@ export default async function CouponsPage({
 }) {
   await requirePermission(PERMISSIONS.couponsManage);
   const params = await searchParams;
-  const settings = getSettings();
+  const [settings, coupons] = await Promise.all([
+    getSettings(),
+    queryAll<CouponRow>(
+      `SELECT id, code, discount_type, discount_value, min_order_minor, starts_at,
+              expires_at, usage_limit, used_count, is_active
+       FROM coupons ORDER BY created_at DESC, id DESC`,
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
-  const coupons = queryAll<CouponRow>(
-    `SELECT id, code, discount_type, discount_value, min_order_minor, starts_at,
-            expires_at, usage_limit, used_count, is_active
-     FROM coupons ORDER BY created_at DESC, id DESC`,
-  );
   const now = new Date();
   const parseTs = (value: string) =>
     new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value.replace(" ", "T")}Z`);

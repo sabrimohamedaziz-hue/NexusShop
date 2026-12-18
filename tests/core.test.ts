@@ -1,20 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexus-shop-test-"));
-process.env.DATABASE_PATH = path.join(tempDir, "test.db");
-process.env.UPLOAD_DIR = path.join(tempDir, "uploads");
 process.env.APP_SECRET = "test-only-secret-that-is-long-enough-for-encryption";
+const hasTestDb = Boolean(process.env.TEST_DATABASE_URL);
+if (hasTestDb) {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+}
 
 test.after(async () => {
-  const g = globalThis as unknown as { nexusDb?: { close: () => void }; nexusDbInitialized?: boolean };
-  g.nexusDb?.close();
-  g.nexusDb = undefined;
-  g.nexusDbInitialized = false;
-  fs.rmSync(tempDir, { recursive: true, force: true });
+  if (hasTestDb) {
+    const { closeDb } = await import("../src/lib/db");
+    await closeDb();
+  }
 });
 
 test("password hashing verifies correctly and rejects wrong passwords", async () => {
@@ -107,69 +104,6 @@ test("status tones reflect priority, waiting states, and cancelled paid orders",
   assert.equal(statusTone("low"), "neutral");
 });
 
-test("coupon validation enforces eligibility, intersection, minimums, limits, expiry, and cancelled redemptions", async () => {
-  const { getDb, execute } = await import("../src/lib/db");
-  const { validateCoupon } = await import("../src/lib/coupons");
-  getDb();
-  execute(
-    `INSERT INTO coupons (code, discount_type, discount_value, min_order_minor, usage_limit, per_user_limit, is_active)
-     VALUES ('TEST10', 'percent', 10, 15000, 5, 1, 1)`,
-  );
-  const items = [{ product_id: 1, price_minor: 20000, quantity: 1, category_id: 1 }];
-  const valid = validateCoupon("test10", items, null);
-  assert.equal(valid.ok, true);
-  if (valid.ok) assert.equal(valid.discountMinor, 2000);
-
-  const belowMinimum = validateCoupon("TEST10", [{ ...items[0], price_minor: 10000 }], null);
-  assert.equal(belowMinimum.ok, false);
-
-  execute(
-    `INSERT INTO coupons (code, discount_type, discount_value, is_active, expires_at)
-     VALUES ('EXPIRED', 'fixed', 500, 1, datetime('now','-1 day'))`,
-  );
-  const expired = validateCoupon("EXPIRED", items, null);
-  assert.equal(expired.ok, false);
-  assert.match(!expired.ok ? expired.message : "", /expired/i);
-
-  // Intersection: both category and product specified must both match
-  const catCoupon = execute(
-    `INSERT INTO coupons (code, discount_type, discount_value, is_active, applies_to_category_id)
-     VALUES ('COMBO', 'fixed', 1000, 1, 1)`,
-  );
-  execute("INSERT INTO coupon_products (coupon_id, product_id) VALUES (?, 1)", [catCoupon.lastInsertRowid]);
-  assert.equal(validateCoupon("COMBO", [{ product_id: 1, price_minor: 20000, quantity: 1, category_id: 1 }], null).ok, true);
-  assert.equal(validateCoupon("COMBO", [{ product_id: 2, price_minor: 20000, quantity: 1, category_id: 1 }], null).ok, false);
-  assert.equal(validateCoupon("COMBO", [{ product_id: 1, price_minor: 20000, quantity: 1, category_id: 2 }], null).ok, false);
-
-  // Cancelled order redemptions do not block per-user reuse
-  const user = execute(
-    "INSERT INTO users (email, password_hash, name) VALUES ('coupon-user@test.local', 'scrypt$1$1$1$a$b', 'Coupon User')",
-  );
-  const order = execute(
-    `INSERT INTO orders (order_number, user_id, customer_name, customer_email, subtotal_minor, total_minor, payment_method, payment_status, fulfillment_status)
-     VALUES ('NX-TEST-CANCEL', ?, 'Coupon User', 'coupon-user@test.local', 20000, 18000, 'manual_bank_transfer', 'cancelled', 'cancelled')`,
-    [user.lastInsertRowid],
-  );
-  execute(
-    "INSERT INTO coupon_redemptions (coupon_id, user_id, order_id, discount_minor) VALUES (?, ?, ?, 2000)",
-    [catCoupon.lastInsertRowid, user.lastInsertRowid, order.lastInsertRowid],
-  );
-  assert.equal(validateCoupon("COMBO", items, user.lastInsertRowid).ok, true);
-});
-
-test("audit logs are persisted and append-only at the database level", async () => {
-  const { execute, queryOne } = await import("../src/lib/db");
-  const { recordAudit } = await import("../src/lib/audit");
-  recordAudit({ action: "test.audit", entityType: "test", entityId: 1 });
-  const row = queryOne<{ action: string; entity_id: string }>(
-    "SELECT action, entity_id FROM audit_logs WHERE action = 'test.audit'",
-  );
-  assert.equal(row?.action, "test.audit");
-  assert.equal(row?.entity_id, "1");
-  assert.throws(() => execute("UPDATE audit_logs SET action = 'tampered' WHERE action = 'test.audit'"));
-  assert.throws(() => execute("DELETE FROM audit_logs WHERE action = 'test.audit'"));
-});
-
 test("sensitive delivery payloads are encrypted at rest", async () => {
   const { encryptSensitive, decryptSensitive } = await import("../src/lib/password");
   const plain = "DELIVERY-CODE-123";
@@ -178,3 +112,101 @@ test("sensitive delivery payloads are encrypted at rest", async () => {
   assert.equal(encrypted.includes(plain), false);
   assert.equal(decryptSensitive(encrypted), plain);
 });
+
+test(
+  "coupon validation enforces eligibility, intersection, minimums, limits, expiry, and cancelled redemptions",
+  { skip: !hasTestDb ? "Set TEST_DATABASE_URL to run Postgres integration tests" : false },
+  async () => {
+    const { execute, transaction } = await import("../src/lib/db");
+    const { validateCoupon } = await import("../src/lib/coupons");
+
+    const rollbackSentinel = new Error("ROLLBACK_TEST");
+    await assert.rejects(
+      transaction(async () => {
+        await execute(
+          `INSERT INTO coupons (code, discount_type, discount_value, min_order_minor, usage_limit, per_user_limit, is_active)
+           VALUES ('TEST10', 'percent', 10, 15000, 5, 1, 1)`,
+        );
+        const items = [{ product_id: 1, price_minor: 20000, quantity: 1, category_id: 1 }];
+        const valid = await validateCoupon("test10", items, null);
+        assert.equal(valid.ok, true);
+        if (valid.ok) assert.equal(valid.discountMinor, 2000);
+
+        const belowMinimum = await validateCoupon("TEST10", [{ ...items[0], price_minor: 10000 }], null);
+        assert.equal(belowMinimum.ok, false);
+
+        await execute(
+          `INSERT INTO coupons (code, discount_type, discount_value, is_active, expires_at)
+           VALUES ('EXPIRED', 'fixed', 500, 1, NOW() - INTERVAL '1 day')`,
+        );
+        const expired = await validateCoupon("EXPIRED", items, null);
+        assert.equal(expired.ok, false);
+        assert.match(!expired.ok ? expired.message : "", /expired/i);
+
+        const catCoupon = await execute(
+          `INSERT INTO coupons (code, discount_type, discount_value, is_active, applies_to_category_id)
+           VALUES ('COMBO', 'fixed', 1000, 1, 1) RETURNING id`,
+        );
+        await execute("INSERT INTO coupon_products (coupon_id, product_id) VALUES (?, 1)", [
+          catCoupon.lastInsertRowid,
+        ]);
+        assert.equal(
+          (await validateCoupon("COMBO", [{ product_id: 1, price_minor: 20000, quantity: 1, category_id: 1 }], null)).ok,
+          true,
+        );
+        assert.equal(
+          (await validateCoupon("COMBO", [{ product_id: 2, price_minor: 20000, quantity: 1, category_id: 1 }], null)).ok,
+          false,
+        );
+        assert.equal(
+          (await validateCoupon("COMBO", [{ product_id: 1, price_minor: 20000, quantity: 1, category_id: 2 }], null)).ok,
+          false,
+        );
+
+        const user = await execute(
+          "INSERT INTO users (email, password_hash, name) VALUES ('coupon-user@test.local', 'scrypt$1$1$1$a$b', 'Coupon User') RETURNING id",
+        );
+        const order = await execute(
+          `INSERT INTO orders (order_number, user_id, customer_name, customer_email, subtotal_minor, total_minor, payment_method, payment_status, fulfillment_status)
+           VALUES ('NX-TEST-CANCEL', ?, 'Coupon User', 'coupon-user@test.local', 20000, 18000, 'manual_bank_transfer', 'cancelled', 'cancelled') RETURNING id`,
+          [user.lastInsertRowid],
+        );
+        await execute(
+          "INSERT INTO coupon_redemptions (coupon_id, user_id, order_id, discount_minor) VALUES (?, ?, ?, 2000)",
+          [catCoupon.lastInsertRowid, user.lastInsertRowid, order.lastInsertRowid],
+        );
+        assert.equal((await validateCoupon("COMBO", items, user.lastInsertRowid)).ok, true);
+        throw rollbackSentinel;
+      }),
+      rollbackSentinel,
+    );
+  },
+);
+
+test(
+  "audit logs are persisted and append-only at the database level",
+  { skip: !hasTestDb ? "Set TEST_DATABASE_URL to run Postgres integration tests" : false },
+  async () => {
+    const { execute, queryOne, transaction } = await import("../src/lib/db");
+    const { recordAudit } = await import("../src/lib/audit");
+    const rollbackSentinel = new Error("ROLLBACK_TEST");
+    await assert.rejects(
+      transaction(async () => {
+        await recordAudit({ action: "test.audit", entityType: "test", entityId: 1 });
+        const row = await queryOne<{ action: string; entity_id: string }>(
+          "SELECT action, entity_id FROM audit_logs WHERE action = 'test.audit'",
+        );
+        assert.equal(row?.action, "test.audit");
+        assert.equal(row?.entity_id, "1");
+        await assert.rejects(() =>
+          execute("UPDATE audit_logs SET action = 'tampered' WHERE action = 'test.audit'"),
+        );
+        await assert.rejects(() =>
+          execute("DELETE FROM audit_logs WHERE action = 'test.audit'"),
+        );
+        throw rollbackSentinel;
+      }),
+      rollbackSentinel,
+    );
+  },
+);

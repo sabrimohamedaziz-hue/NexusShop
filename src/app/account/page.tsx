@@ -25,22 +25,27 @@ export default async function AccountPage({
 }) {
   const params = await searchParams;
   const user = await requireUser();
-  const settings = getSettings();
+  const [settings, orders, orderCountRow, openTicketsRow, unreadRow] = await Promise.all([
+    getSettings(),
+    queryAll<MiniOrder>(
+      "SELECT id, order_number, total_minor, currency, payment_status, fulfillment_status, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 4",
+      [user.id],
+    ),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders WHERE user_id = ?", [user.id]),
+    queryOne<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM support_tickets WHERE user_id = ? AND status NOT IN ('resolved','closed')",
+      [user.id],
+    ),
+    queryOne<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0",
+      [user.id],
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
-  const orders = queryAll<MiniOrder>(
-    "SELECT id, order_number, total_minor, currency, payment_status, fulfillment_status, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 4",
-    [user.id],
-  );
-  const orderCount = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders WHERE user_id = ?", [user.id])?.count ?? 0;
-  const openTickets = queryOne<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM support_tickets WHERE user_id = ? AND status NOT IN ('resolved','closed')",
-    [user.id],
-  )?.count ?? 0;
-  const unread = queryOne<{ count: number }>(
-    "SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0",
-    [user.id],
-  )?.count ?? 0;
+  const orderCount = orderCountRow?.count ?? 0;
+  const openTickets = openTicketsRow?.count ?? 0;
+  const unread = unreadRow?.count ?? 0;
   const isStaff = user.roles.length > 0;
 
   return (

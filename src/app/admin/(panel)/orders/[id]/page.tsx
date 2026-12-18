@@ -43,7 +43,7 @@ export default async function AdminOrderDetail({
   const canCustomers = actor.permissions.includes(PERMISSIONS.customersManage);
   const orderId = parsePositiveInt(id);
   if (!orderId) notFound();
-  const order = queryOne<AdminOrder>(
+  const order = await queryOne<AdminOrder>(
     `SELECT id, order_number, user_id, customer_name, customer_email, subtotal_minor, discount_minor,
             tax_minor, total_minor, currency, coupon_code, payment_method, payment_status,
             fulfillment_status, customer_note, internal_notes, created_at, updated_at
@@ -51,35 +51,37 @@ export default async function AdminOrderDetail({
     [orderId],
   );
   if (!order) notFound();
-  const settings = getSettings();
+  const [settings, items, payment, deliveries, transactions, orderEvents] = await Promise.all([
+    getSettings(),
+    queryAll<{ id: number; product_id: number | null; product_name: string; unit_price_minor: number; quantity: number; line_total_minor: number; delivery_type: string }>(
+      "SELECT id, product_id, product_name, unit_price_minor, quantity, line_total_minor, delivery_type FROM order_items WHERE order_id = ? ORDER BY id",
+      [order.id],
+    ),
+    queryOne<{ id: number; provider: string; status: string; amount_minor: number; currency: string; reference: string | null; instructions: string | null; reviewed_at: string | null; notes: string | null; created_at: string }>(
+      "SELECT id, provider, status, amount_minor, currency, reference, instructions, reviewed_at, notes, created_at FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+      [order.id],
+    ),
+    queryAll<{ id: number; order_item_id: number; product_name: string; status: string; delivery_type: string; notes: string | null; delivered_at: string | null; delivered_by_name: string | null }>(
+      `SELECT d.id, d.order_item_id, oi.product_name, d.status, d.delivery_type, d.notes, d.delivered_at, u.name AS delivered_by_name
+       FROM deliveries d JOIN order_items oi ON oi.id = d.order_item_id LEFT JOIN users u ON u.id = d.delivered_by
+       WHERE d.order_id = ? ORDER BY d.id`,
+      [order.id],
+    ),
+    queryAll<{ id: number; type: string; amount_minor: number | null; reference: string | null; actor_name: string | null; created_at: string }>(
+      `SELECT pt.id, pt.type, pt.amount_minor, pt.reference, u.name AS actor_name, pt.created_at
+       FROM payment_transactions pt LEFT JOIN users u ON u.id = pt.actor_id
+       JOIN payments p ON p.id = pt.payment_id WHERE p.order_id = ? ORDER BY pt.created_at, pt.id`,
+      [order.id],
+    ),
+    queryAll<{ id: number; event_type: string; message: string; actor_type: string; is_customer_visible: number; actor_name: string | null; created_at: string }>(
+      `SELECT e.id, e.event_type, e.message, e.actor_type, e.is_customer_visible, u.name AS actor_name, e.created_at
+       FROM order_events e LEFT JOIN users u ON u.id = e.actor_id
+       WHERE e.order_id = ? ORDER BY e.created_at, e.id`,
+      [order.id],
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
-  const items = queryAll<{ id: number; product_id: number | null; product_name: string; unit_price_minor: number; quantity: number; line_total_minor: number; delivery_type: string }>(
-    "SELECT id, product_id, product_name, unit_price_minor, quantity, line_total_minor, delivery_type FROM order_items WHERE order_id = ? ORDER BY id",
-    [order.id],
-  );
-  const payment = queryOne<{ id: number; provider: string; status: string; amount_minor: number; currency: string; reference: string | null; instructions: string | null; reviewed_at: string | null; notes: string | null; created_at: string }>(
-    "SELECT id, provider, status, amount_minor, currency, reference, instructions, reviewed_at, notes, created_at FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
-    [order.id],
-  );
-  const deliveries = queryAll<{ id: number; order_item_id: number; product_name: string; status: string; delivery_type: string; notes: string | null; delivered_at: string | null; delivered_by_name: string | null }>(
-    `SELECT d.id, d.order_item_id, oi.product_name, d.status, d.delivery_type, d.notes, d.delivered_at, u.name AS delivered_by_name
-     FROM deliveries d JOIN order_items oi ON oi.id = d.order_item_id LEFT JOIN users u ON u.id = d.delivered_by
-     WHERE d.order_id = ? ORDER BY d.id`,
-    [order.id],
-  );
-  const transactions = queryAll<{ id: number; type: string; amount_minor: number | null; reference: string | null; actor_name: string | null; created_at: string }>(
-    `SELECT pt.id, pt.type, pt.amount_minor, pt.reference, u.name AS actor_name, pt.created_at
-     FROM payment_transactions pt LEFT JOIN users u ON u.id = pt.actor_id
-     JOIN payments p ON p.id = pt.payment_id WHERE p.order_id = ? ORDER BY pt.created_at, pt.id`,
-    [order.id],
-  );
-  const orderEvents = queryAll<{ id: number; event_type: string; message: string; actor_type: string; is_customer_visible: number; actor_name: string | null; created_at: string }>(
-    `SELECT e.id, e.event_type, e.message, e.actor_type, e.is_customer_visible, u.name AS actor_name, e.created_at
-     FROM order_events e LEFT JOIN users u ON u.id = e.actor_id
-     WHERE e.order_id = ? ORDER BY e.created_at, e.id`,
-    [order.id],
-  );
 
   return (
     <>

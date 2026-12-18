@@ -19,9 +19,9 @@ export async function setCustomerStatusAction(formData: FormData) {
   if (userId === actor.id) {
     redirect(`/admin/customers/${userId}?error=You%20cannot%20change%20your%20own%20account%20status.`);
   }
-  const target = queryOne<{ email: string; name: string }>("SELECT email, name FROM users WHERE id = ?", [userId]);
+  const target = await queryOne<{ email: string; name: string }>("SELECT email, name FROM users WHERE id = ?", [userId]);
   if (!target) redirect("/admin/customers?error=Customer%20not%20found.");
-  const staffRole = queryOne<{ slug: string }>(
+  const staffRole = await queryOne<{ slug: string }>(
     "SELECT r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ? LIMIT 1",
     [userId],
   );
@@ -29,12 +29,12 @@ export async function setCustomerStatusAction(formData: FormData) {
     redirect(`/admin/customers/${userId}?error=This%20account%20is%20staff.%20Use%20Super%20Admin%20administrator%20management.`);
   }
   const meta = await getClientMeta();
-  transaction(() => {
-    execute("UPDATE users SET account_status = ?, updated_at = datetime('now') WHERE id = ?", [status, userId]);
+  await transaction(async () => {
+    await execute("UPDATE users SET account_status = ?, updated_at = NOW() WHERE id = ?", [status, userId]);
     if (status === "suspended") {
-      execute("UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL", [userId]);
+      await execute("UPDATE sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL", [userId]);
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: status === "suspended" ? "customer.suspended" : "customer.reactivated",
       entityType: "user",

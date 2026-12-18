@@ -28,11 +28,11 @@ export default async function AdminSupportPage({
   const values: string[] = [];
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    where.push("(t.ticket_number LIKE ? ESCAPE '\\' OR t.subject LIKE ? ESCAPE '\\' OR t.email LIKE ? ESCAPE '\\' OR t.name LIKE ? ESCAPE '\\')");
+    where.push("(t.ticket_number ILIKE ? ESCAPE '\\' OR t.subject ILIKE ? ESCAPE '\\' OR t.email ILIKE ? ESCAPE '\\' OR t.name ILIKE ? ESCAPE '\\')");
     values.push(pattern, pattern, pattern, pattern);
   }
   if (status) { where.push("t.status = ?"); values.push(status); }
-  const tickets = queryAll<Ticket>(
+  const tickets = await queryAll<Ticket>(
     `SELECT t.id, t.ticket_number, t.subject, t.name, t.email, t.status, t.priority,
             u.name AS assigned_name, t.updated_at,
             (SELECT COUNT(*) FROM support_messages m WHERE m.ticket_id = t.id AND m.is_internal = 0) AS message_count

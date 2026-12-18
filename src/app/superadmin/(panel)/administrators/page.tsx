@@ -20,15 +20,17 @@ export default async function AdministratorsPage({
 }) {
   const actor = await requireSuperAdmin();
   const params = await searchParams;
-  const staff = queryAll<StaffUser>(
-    `SELECT u.id, u.name, u.email, u.account_status, u.last_login_at, u.created_at
-     FROM users u WHERE EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)
-     ORDER BY u.created_at`,
-  );
-  const roles = queryAll<{ id: number; name: string; slug: string }>("SELECT id, name, slug FROM roles ORDER BY name");
-  const allAssignments = queryAll<{ user_id: number; id: number; name: string }>(
-    "SELECT ur.user_id, r.id, r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id ORDER BY r.name",
-  );
+  const [staff, roles, allAssignments] = await Promise.all([
+    queryAll<StaffUser>(
+      `SELECT u.id, u.name, u.email, u.account_status, u.last_login_at, u.created_at
+       FROM users u WHERE EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)
+       ORDER BY u.created_at`,
+    ),
+    queryAll<{ id: number; name: string; slug: string }>("SELECT id, name, slug FROM roles ORDER BY name"),
+    queryAll<{ user_id: number; id: number; name: string }>(
+      "SELECT ur.user_id, r.id, r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id ORDER BY r.name",
+    ),
+  ]);
   const roleMap = new Map<number, { id: number; name: string }[]>();
   for (const row of allAssignments) {
     const list = roleMap.get(row.user_id) ?? [];

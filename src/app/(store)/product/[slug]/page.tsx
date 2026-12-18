@@ -15,7 +15,7 @@ type ProductImage = { id: number; url: string; alt_text: string | null };
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const product = queryOne<{ name: string; short_description: string; image_url: string | null }>(
+  const product = await queryOne<{ name: string; short_description: string; image_url: string | null }>(
     "SELECT name, short_description, image_url FROM products WHERE slug = ? AND is_archived = 0",
     [slug],
   );
@@ -37,7 +37,7 @@ export default async function ProductPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const product = queryOne<ProductRow>(
+  const product = await queryOne<ProductRow>(
     `SELECT p.*, c.name AS category_name, c.slug AS category_slug
      FROM products p LEFT JOIN categories c ON c.id = p.category_id
      WHERE p.slug = ? AND p.is_archived = 0`,
@@ -45,25 +45,27 @@ export default async function ProductPage({
   );
   if (!product) notFound();
 
-  const settings = getSettings();
+  const [settings, images, related] = await Promise.all([
+    getSettings(),
+    queryAll<ProductImage>(
+      "SELECT id, url, alt_text FROM product_images WHERE product_id = ? ORDER BY sort_order",
+      [product.id],
+    ),
+    queryAll<ProductRow>(
+      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+       FROM products p LEFT JOIN categories c ON c.id = p.category_id
+       WHERE p.is_archived = 0 AND p.id != ? AND p.availability != 'unavailable'
+       ORDER BY CASE WHEN p.category_id = ? THEN 0 ELSE 1 END, p.is_featured DESC, p.created_at DESC LIMIT 4`,
+      [product.id, product.category_id],
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
-  const images = queryAll<ProductImage>(
-    "SELECT id, url, alt_text FROM product_images WHERE product_id = ? ORDER BY sort_order",
-    [product.id],
-  );
   const gallery = images.length
     ? images
     : product.image_url
       ? [{ id: 0, url: product.image_url, alt_text: product.name }]
       : [];
-  const related = queryAll<ProductRow>(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-     FROM products p LEFT JOIN categories c ON c.id = p.category_id
-     WHERE p.is_archived = 0 AND p.id != ? AND p.availability != 'unavailable'
-     ORDER BY CASE WHEN p.category_id = ? THEN 0 ELSE 1 END, p.is_featured DESC, p.created_at DESC LIMIT 4`,
-    [product.id, product.category_id],
-  );
   const canBuy = ["in_stock", "preorder"].includes(product.availability);
   const origin = (process.env.APP_URL || "http://localhost:3000").replace(/\/$/, "");
   const structuredData = JSON.stringify({

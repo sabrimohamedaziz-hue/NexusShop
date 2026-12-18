@@ -3,12 +3,12 @@ import { LegalDocument } from "@/components/LegalDocument";
 
 export const metadata = { title: "Privacy Policy" };
 
-export default function PrivacyPage() {
+export default async function PrivacyPage() {
   return (
     <LegalDocument
       title="Privacy Policy"
       description="What we collect, why we collect it, and the choices you have."
-      content={getSetting("privacy_content", "The privacy policy has not been configured yet.")}
+      content={await getSetting("privacy_content", "The privacy policy has not been configured yet.")}
     />
   );
 }

@@ -10,23 +10,51 @@ export const metadata = { title: "Super Admin Overview" };
 
 export default async function SuperAdminOverview() {
   await requireSuperAdmin();
-  const settings = getSettings();
+  const [
+    settings,
+    revenueRow,
+    ordersRow,
+    customersRow,
+    adminsRow,
+    productsRow,
+    pendingPayments,
+    refundedRow,
+    activeSessionsRow,
+    revenueByDay,
+    paymentMix,
+    adminActivity,
+    securityEvents,
+  ] = await Promise.all([
+    getSettings(),
+    queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'paid'"),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders"),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id=u.id)"),
+    queryOne<{ count: number }>("SELECT COUNT(DISTINCT user_id) AS count FROM user_roles"),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM products WHERE is_archived = 0"),
+    queryOne<{ count: number; total: number }>("SELECT COUNT(*) AS count, COALESCE(SUM(amount_minor),0) AS total FROM payments WHERE status IN ('pending','verification')"),
+    queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'refunded'"),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM sessions WHERE revoked_at IS NULL AND expires_at > NOW()"),
+    queryAll<{ day: string; total: number }>(
+      "SELECT (created_at AT TIME ZONE 'UTC')::date::text AS day, SUM(total_minor) AS total FROM orders WHERE payment_status='paid' AND created_at >= NOW() - INTERVAL '13 days' GROUP BY (created_at AT TIME ZONE 'UTC')::date",
+    ),
+    queryAll<{ label: string; value: number }>("SELECT status AS label, COUNT(*) AS value FROM payments GROUP BY status ORDER BY value DESC"),
+    queryAll<{ id: number; actor_email: string | null; action: string; entity_type: string | null; created_at: string }>(
+      "SELECT id, actor_email, action, entity_type, created_at FROM audit_logs WHERE actor_id IN (SELECT user_id FROM user_roles) ORDER BY created_at DESC LIMIT 8",
+    ),
+    queryAll<{ id: number; action: string; actor_email: string | null; ip_address: string | null; created_at: string }>(
+      "SELECT id, action, actor_email, ip_address, created_at FROM audit_logs WHERE action LIKE 'auth.%failed%' OR action LIKE 'security.%' OR action LIKE 'admin.%' ORDER BY created_at DESC LIMIT 8",
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
   const money = (minor: number) => formatMoney(minor, settings.currency, symbol, exponent);
-
-  const revenue = queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'paid'")?.total ?? 0;
-  const orders = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders")?.count ?? 0;
-  const customers = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id=u.id)")?.count ?? 0;
-  const admins = queryOne<{ count: number }>("SELECT COUNT(DISTINCT user_id) AS count FROM user_roles")?.count ?? 0;
-  const products = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM products WHERE is_archived = 0")?.count ?? 0;
-  const pendingPayments = queryOne<{ count: number; total: number }>("SELECT COUNT(*) AS count, COALESCE(SUM(amount_minor),0) AS total FROM payments WHERE status IN ('pending','verification')");
-  const refunded = queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'refunded'")?.total ?? 0;
-  const activeSessions = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM sessions WHERE revoked_at IS NULL AND expires_at > datetime('now')")?.count ?? 0;
-
-  const revenueByDay = queryAll<{ day: string; total: number }>(
-    "SELECT date(created_at) AS day, SUM(total_minor) AS total FROM orders WHERE payment_status='paid' AND created_at >= datetime('now','-13 days') GROUP BY date(created_at)",
-  );
+  const revenue = revenueRow?.total ?? 0;
+  const orders = ordersRow?.count ?? 0;
+  const customers = customersRow?.count ?? 0;
+  const admins = adminsRow?.count ?? 0;
+  const products = productsRow?.count ?? 0;
+  const refunded = refundedRow?.total ?? 0;
+  const activeSessions = activeSessionsRow?.count ?? 0;
   const days = Array.from({ length: 14 }, (_, index) => {
     const date = new Date();
     date.setUTCDate(date.getUTCDate() - (13 - index));
@@ -34,13 +62,6 @@ export default async function SuperAdminOverview() {
   });
   const revenueMap = new Map(revenueByDay.map((row) => [row.day, row.total]));
   const revenueSeries = days.map((day) => ({ label: day.slice(8), value: revenueMap.get(day) ?? 0 }));
-  const paymentMix = queryAll<{ label: string; value: number }>("SELECT status AS label, COUNT(*) AS value FROM payments GROUP BY status ORDER BY value DESC");
-  const adminActivity = queryAll<{ id: number; actor_email: string | null; action: string; entity_type: string | null; created_at: string }>(
-    "SELECT id, actor_email, action, entity_type, created_at FROM audit_logs WHERE actor_id IN (SELECT user_id FROM user_roles) ORDER BY created_at DESC LIMIT 8",
-  );
-  const securityEvents = queryAll<{ id: number; action: string; actor_email: string | null; ip_address: string | null; created_at: string }>(
-    "SELECT id, action, actor_email, ip_address, created_at FROM audit_logs WHERE action LIKE 'auth.%failed%' OR action LIKE 'security.%' OR action LIKE 'admin.%' ORDER BY created_at DESC LIMIT 8",
-  );
 
   const cards = [
     { label: "Store revenue", value: money(revenue), note: "Paid orders", icon: Wallet, color: "var(--purple)" },

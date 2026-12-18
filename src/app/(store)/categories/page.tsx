@@ -16,8 +16,8 @@ const iconMap: Record<string, React.ComponentType<{ size?: number }>> = {
   "digital-products": Headphones,
 };
 
-export default function CategoriesPage() {
-  const categories = queryAll<CategoryRow>(
+export default async function CategoriesPage() {
+  const categories = await queryAll<CategoryRow>(
     `SELECT c.*,
        (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_archived = 0 AND p.availability != 'unavailable') AS product_count
      FROM categories c WHERE c.is_active = 1 ORDER BY c.sort_order, c.name`,

@@ -26,16 +26,18 @@ export default async function OrdersPage({
 }) {
   const params = await searchParams;
   const user = await requireUser("/account/orders");
-  const settings = getSettings();
+  const [settings, orders] = await Promise.all([
+    getSettings(),
+    queryAll<Order>(
+      `SELECT o.id, o.order_number, o.total_minor, o.currency, o.payment_status,
+              o.fulfillment_status, o.created_at,
+              (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
+       FROM orders o WHERE o.user_id = ? ORDER BY o.created_at DESC, o.id DESC LIMIT 100`,
+      [user.id],
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
-  const orders = queryAll<Order>(
-    `SELECT o.id, o.order_number, o.total_minor, o.currency, o.payment_status,
-            o.fulfillment_status, o.created_at,
-            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count
-     FROM orders o WHERE o.user_id = ? ORDER BY o.created_at DESC, o.id DESC LIMIT 100`,
-    [user.id],
-  );
 
   return (
     <>

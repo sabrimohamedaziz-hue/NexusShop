@@ -30,7 +30,7 @@ export default async function EditCouponPage({
   const query = await searchParams;
   const couponId = parsePositiveInt(id);
   if (!couponId) notFound();
-  const coupon = queryOne<Coupon>(
+  const coupon = await queryOne<Coupon>(
     `SELECT id, code, description, discount_type, discount_value, min_order_minor,
             starts_at, expires_at, usage_limit, per_user_limit, is_active,
             applies_to_category_id, used_count
@@ -38,10 +38,13 @@ export default async function EditCouponPage({
     [couponId],
   );
   if (!coupon) notFound();
-  const settings = getSettings();
-  const categories = queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name");
-  const products = queryAll<ProductRow>("SELECT * FROM products WHERE is_archived = 0 ORDER BY name");
-  const selected = queryAll<{ product_id: number }>("SELECT product_id FROM coupon_products WHERE coupon_id = ?", [coupon.id]).map((row) => row.product_id);
+  const [settings, categories, products, selectedRows] = await Promise.all([
+    getSettings(),
+    queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name"),
+    queryAll<ProductRow>("SELECT * FROM products WHERE is_archived = 0 ORDER BY name"),
+    queryAll<{ product_id: number }>("SELECT product_id FROM coupon_products WHERE coupon_id = ?", [coupon.id]),
+  ]);
+  const selected = selectedRows.map((row) => row.product_id);
 
   return (
     <>

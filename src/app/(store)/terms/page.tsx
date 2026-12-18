@@ -3,12 +3,12 @@ import { LegalDocument } from "@/components/LegalDocument";
 
 export const metadata = { title: "Terms & Conditions" };
 
-export default function TermsPage() {
+export default async function TermsPage() {
   return (
     <LegalDocument
       title="Terms & Conditions"
       description="The rules that apply when you use NEXUS SHOP."
-      content={getSetting("terms_content", "Terms have not been configured yet.")}
+      content={await getSetting("terms_content", "Terms have not been configured yet.")}
     />
   );
 }

@@ -43,22 +43,25 @@ export default async function AuditPage({
   const values: (string | number)[] = [];
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    where.push("(action LIKE ? ESCAPE '\\' OR actor_email LIKE ? ESCAPE '\\' OR entity_type LIKE ? ESCAPE '\\' OR entity_id LIKE ? ESCAPE '\\' OR metadata LIKE ? ESCAPE '\\')");
+    where.push("(action ILIKE ? ESCAPE '\\' OR actor_email ILIKE ? ESCAPE '\\' OR entity_type ILIKE ? ESCAPE '\\' OR entity_id ILIKE ? ESCAPE '\\' OR metadata ILIKE ? ESCAPE '\\')");
     values.push(pattern, pattern, pattern, pattern, pattern);
   }
   if (action) { where.push("action = ?"); values.push(action); }
-  if (from) { where.push("created_at >= ?"); values.push(`${from} 00:00:00`); }
-  if (to) { where.push("created_at < ?"); values.push(`${nextDayUtc(to)} 00:00:00`); }
-  const total = queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM audit_logs WHERE ${where.join(" AND ")}`, values)?.count ?? 0;
+  if (from) { where.push("created_at >= ?"); values.push(`${from}T00:00:00Z`); }
+  if (to) { where.push("created_at < ?"); values.push(`${nextDayUtc(to)}T00:00:00Z`); }
+  const total =
+    (await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM audit_logs WHERE ${where.join(" AND ")}`, values))?.count ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const page = Math.min(requestedPage, pages);
-  const logs = queryAll<AuditRow>(
-    `SELECT id, actor_id, actor_email, action, entity_type, entity_id, metadata,
-            ip_address, user_agent, created_at
-     FROM audit_logs WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
-    [...values, PAGE_SIZE, (page - 1) * PAGE_SIZE],
-  );
-  const actions = queryAll<{ action: string }>("SELECT DISTINCT action FROM audit_logs ORDER BY action");
+  const [logs, actions] = await Promise.all([
+    queryAll<AuditRow>(
+      `SELECT id, actor_id, actor_email, action, entity_type, entity_id, metadata,
+              ip_address, user_agent, created_at
+       FROM audit_logs WHERE ${where.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`,
+      [...values, PAGE_SIZE, (page - 1) * PAGE_SIZE],
+    ),
+    queryAll<{ action: string }>("SELECT DISTINCT action FROM audit_logs ORDER BY action"),
+  ]);
   const linkFor = (nextPage: number) => {
     const sp = new URLSearchParams();
     if (q) sp.set("q", q);

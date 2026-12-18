@@ -20,25 +20,27 @@ type Promotion = {
   ends_at: string | null;
 };
 
-export default function DealsPage() {
-  const settings = getSettings();
+export default async function DealsPage() {
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
-  const discounted = queryAll<ProductRow>(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-     FROM products p LEFT JOIN categories c ON c.id = p.category_id
-     WHERE p.is_archived = 0 AND p.availability != 'unavailable'
-       AND p.compare_at_price_minor IS NOT NULL
-       AND p.compare_at_price_minor > p.price_minor
-     ORDER BY p.is_featured DESC, p.updated_at DESC`,
-  );
-  const promotions = queryAll<Promotion>(
-    `SELECT * FROM promotions
-     WHERE is_active = 1
-       AND (starts_at IS NULL OR starts_at <= datetime('now'))
-       AND (ends_at IS NULL OR ends_at >= datetime('now'))
-     ORDER BY sort_order, id DESC`,
-  );
+  const [discounted, promotions] = await Promise.all([
+    queryAll<ProductRow>(
+      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+       FROM products p LEFT JOIN categories c ON c.id = p.category_id
+       WHERE p.is_archived = 0 AND p.availability != 'unavailable'
+         AND p.compare_at_price_minor IS NOT NULL
+         AND p.compare_at_price_minor > p.price_minor
+       ORDER BY p.is_featured DESC, p.updated_at DESC`,
+    ),
+    queryAll<Promotion>(
+      `SELECT * FROM promotions
+       WHERE is_active = 1
+         AND (starts_at IS NULL OR starts_at <= NOW())
+         AND (ends_at IS NULL OR ends_at >= NOW())
+       ORDER BY sort_order, id DESC`,
+    ),
+  ]);
 
   return (
     <>

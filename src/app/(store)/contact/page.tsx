@@ -14,7 +14,7 @@ export default async function ContactPage({
 }) {
   const params = await searchParams;
   const user = await getCurrentUser();
-  const settings = getSettings();
+  const settings = await getSettings();
   const prefillOrder = typeof params.order === "string" ? params.order.trim().slice(0, 80) : "";
 
   return (

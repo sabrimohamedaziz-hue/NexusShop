@@ -58,8 +58,10 @@ export default async function AdminSettingsPage({
 }) {
   await requirePermission(PERMISSIONS.settingsManage);
   const params = await searchParams;
-  const settings = getSettings();
-  const promotions = queryAll<Promotion>("SELECT * FROM promotions ORDER BY sort_order, id DESC");
+  const [settings, promotions] = await Promise.all([
+    getSettings(),
+    queryAll<Promotion>("SELECT * FROM promotions ORDER BY sort_order, id DESC"),
+  ]);
 
   return (
     <>

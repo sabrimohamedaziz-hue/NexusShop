@@ -1,57 +1,73 @@
-import fs from "node:fs";
-import path from "node:path";
 import { Activity, Database, HardDrive, Mail, Server, ShieldCheck } from "lucide-react";
 import { requireSuperAdmin } from "@/lib/auth";
-import { databasePath, queryAll, queryOne } from "@/lib/db";
+import { getDbLabel, queryAll, queryOne } from "@/lib/db";
 import { getSettings } from "@/lib/settings";
-import { formatDateTime, formatUptime } from "@/lib/format";
+import { formatUptime } from "@/lib/format";
+import { isStorageConfigured, UPLOAD_BUCKET } from "@/lib/uploads";
 
 export const metadata = { title: "System Monitoring" };
 
 export default async function SystemPage() {
   await requireSuperAdmin();
-  const settings = getSettings();
-  const dbMainSize = fs.existsSync(databasePath) ? fs.statSync(databasePath).size : null;
-  const walSize = fs.existsSync(`${databasePath}-wal`) ? fs.statSync(`${databasePath}-wal`).size : 0;
-  const dbTotalSize = dbMainSize !== null ? dbMainSize + walSize : null;
-  const uploadDir = path.resolve(/*turbopackIgnore: true*/ process.cwd(), process.env.UPLOAD_DIR || "data/uploads");
-  let uploadWritable = false;
-  let uploadFiles = 0;
+  const dbLabel = getDbLabel();
+  const storageReady = isStorageConfigured();
+
+  let dbHealthy = false;
+  let dbSizeBytes: number | null = null;
+  let tableCount = 0;
   try {
-    fs.mkdirSync(uploadDir, { recursive: true });
-    fs.accessSync(uploadDir, fs.constants.W_OK);
-    uploadWritable = true;
-    uploadFiles = fs
-      .readdirSync(/*turbopackIgnore: true*/ uploadDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name !== ".gitkeep").length;
+    const ping = await queryOne<{ ok: number; bytes: number }>(
+      "SELECT 1 AS ok, pg_database_size(current_database()) AS bytes",
+    );
+    dbHealthy = ping?.ok === 1;
+    dbSizeBytes = ping?.bytes ?? null;
+    const tableRow = await queryOne<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM information_schema.tables WHERE table_schema = 'public'",
+    );
+    tableCount = tableRow?.count ?? 0;
   } catch {
-    uploadWritable = false;
+    dbHealthy = false;
   }
-  const integrityRows = queryAll<{ quick_check: string }>("PRAGMA quick_check");
-  const integrity =
-    integrityRows.length === 1 && integrityRows[0]?.quick_check === "ok"
-      ? "ok"
-      : integrityRows.map((row) => row.quick_check).join("; ") || "unknown";
-  const secretConfigured = Boolean(process.env.APP_SECRET && process.env.APP_SECRET.length >= 24);
-  const migrations = queryAll<{ filename: string; applied_at: string }>("SELECT filename, applied_at FROM schema_migrations ORDER BY filename");
-  const outbox = queryOne<{ pending: number; sent: number; failed: number }>(
-    `SELECT COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0) AS pending,
-            COALESCE(SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END), 0) AS sent,
-            COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END), 0) AS failed FROM email_outbox`,
-  );
+
+  let migrations: { filename: string }[] = [];
+  try {
+    migrations = await queryAll<{ filename: string }>(
+      "SELECT name AS filename FROM supabase_migrations.schema_migrations ORDER BY version",
+    );
+  } catch {
+    migrations = [];
+  }
+
+  const [settings, outbox, usersRow, productsRow, ordersRow, sessionsRow, auditRow, ticketsRow] =
+    await Promise.all([
+      getSettings(),
+      queryOne<{ pending: number; sent: number; failed: number }>(
+        `SELECT COALESCE(SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END), 0) AS pending,
+                COALESCE(SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END), 0) AS sent,
+                COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END), 0) AS failed FROM email_outbox`,
+      ),
+      queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM users"),
+      queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM products"),
+      queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders"),
+      queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM sessions WHERE revoked_at IS NULL AND expires_at > NOW()"),
+      queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM audit_logs"),
+      queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets"),
+    ]);
+
   const counts = {
-    users: queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM users")?.count ?? 0,
-    products: queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM products")?.count ?? 0,
-    orders: queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders")?.count ?? 0,
-    sessions: queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM sessions WHERE revoked_at IS NULL AND expires_at > datetime('now')")?.count ?? 0,
-    audit: queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM audit_logs")?.count ?? 0,
-    tickets: queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets")?.count ?? 0,
+    users: usersRow?.count ?? 0,
+    products: productsRow?.count ?? 0,
+    orders: ordersRow?.count ?? 0,
+    sessions: sessionsRow?.count ?? 0,
+    audit: auditRow?.count ?? 0,
+    tickets: ticketsRow?.count ?? 0,
   };
+  const secretConfigured = Boolean(process.env.APP_SECRET && process.env.APP_SECRET.length >= 24);
   const memory = process.memoryUsage();
   const checks = [
-    { label: "Database integrity", value: integrity, ok: integrity === "ok" },
+    { label: "Database connection", value: dbHealthy ? "ok" : "unavailable", ok: dbHealthy },
     { label: "APP_SECRET", value: secretConfigured ? "Configured (≥24 chars)" : "Missing or too short", ok: secretConfigured },
-    { label: "Upload storage", value: uploadWritable ? `Writable · ${uploadFiles} files` : "Not writable", ok: uploadWritable },
+    { label: "Object storage", value: storageReady ? `Configured · ${UPLOAD_BUCKET}` : "Not configured (URLs only)", ok: storageReady },
     {
       label: "Email delivery",
       value: (outbox?.failed ?? 0) > 0
@@ -72,13 +88,13 @@ export default async function SystemPage() {
           <h1>System monitoring</h1>
           <p>Health, storage and database signals. Secret values are never displayed.</p>
         </div>
-        <div className="page-head-actions"><span className={`badge ${integrity === "ok" ? "success" : "danger"}`}>{integrity === "ok" ? "Database healthy" : "Check required"}</span></div>
+        <div className="page-head-actions"><span className={`badge ${dbHealthy ? "success" : "danger"}`}>{dbHealthy ? "Database healthy" : "Check required"}</span></div>
       </div>
 
       <div className="stat-grid">
         <div className="stat-card"><div className="stat-label"><Activity size={12} /> Node process</div><div className="stat-value" style={{ fontSize: 20 }}>{process.version}</div><div className="stat-note">Uptime {formatUptime(process.uptime())}</div></div>
-        <div className="stat-card"><div className="stat-label"><Database size={12} /> Database</div><div className="stat-value" style={{ fontSize: 20 }}>{dbTotalSize !== null ? `${(dbTotalSize / 1024).toFixed(1)} KB` : "Missing"}</div><div className="stat-note">{counts.orders} orders · {counts.users} users</div></div>
-        <div className="stat-card"><div className="stat-label"><HardDrive size={12} /> Disk storage</div><div className="stat-value" style={{ fontSize: 20 }}>{uploadFiles} files</div><div className="stat-note">{uploadWritable ? "Upload directory writable" : "Upload directory unavailable"}</div></div>
+        <div className="stat-card"><div className="stat-label"><Database size={12} /> Database</div><div className="stat-value" style={{ fontSize: 20 }}>{dbSizeBytes !== null ? `${(dbSizeBytes / 1024 / 1024).toFixed(1)} MB` : "Unavailable"}</div><div className="stat-note">{tableCount} public tables · {counts.orders} orders</div></div>
+        <div className="stat-card"><div className="stat-label"><HardDrive size={12} /> Object storage</div><div className="stat-value" style={{ fontSize: 20 }}>{storageReady ? "Ready" : "URLs only"}</div><div className="stat-note">Bucket: {UPLOAD_BUCKET}</div></div>
         <div className="stat-card"><div className="stat-label"><Server size={12} /> Memory RSS</div><div className="stat-value" style={{ fontSize: 20 }}>{Math.round(memory.rss / 1024 / 1024)} MB</div><div className="stat-note">Heap {Math.round(memory.heapUsed / 1024 / 1024)} MB</div></div>
       </div>
 
@@ -108,9 +124,9 @@ export default async function SystemPage() {
           <div className="panel-head"><h2>Applied migrations</h2><span className="badge neutral">{migrations.length}</span></div>
           <div className="panel-body kv-list">
             {migrations.map((migration) => (
-              <div className="kv" key={migration.filename}><span>{migration.filename}</span><strong>{formatDateTime(migration.applied_at)}</strong></div>
+              <div className="kv" key={migration.filename}><span>{migration.filename}</span><strong>applied</strong></div>
             ))}
-            {migrations.length === 0 && <p className="muted tiny">No migrations recorded.</p>}
+            {migrations.length === 0 && <p className="muted tiny">Managed via Supabase migrations.</p>}
           </div>
         </div>
 
@@ -127,9 +143,9 @@ export default async function SystemPage() {
         </div>
       </div>
 
-      <div className="notice warning" style={{ marginTop: 18 }}>
+      <div className="notice info" style={{ marginTop: 18 }}>
         <Server size={15} />
-        <span>Runtime: {process.platform} · {process.arch} · Node {process.version}. Database file: {databasePath}. Keep the database and uploads on persistent storage with restricted filesystem access.</span>
+        <span>Runtime: {process.platform} · {process.arch} · Node {process.version}. Database: {dbLabel}. Storage bucket: {UPLOAD_BUCKET}.</span>
       </div>
     </>
   );

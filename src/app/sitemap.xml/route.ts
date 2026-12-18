@@ -13,12 +13,14 @@ function escapeXml(value: string) {
 
 export async function GET(request: Request) {
   const origin = (process.env.APP_URL || new URL(request.url).origin).replace(/\/$/, "");
-  const products = queryAll<{ slug: string; updated_at: string }>(
-    "SELECT slug, updated_at FROM products WHERE is_archived = 0 AND availability != 'unavailable' ORDER BY updated_at DESC",
-  );
-  const categories = queryAll<{ slug: string; updated_at: string }>(
-    "SELECT slug, updated_at FROM categories WHERE is_active = 1 ORDER BY sort_order",
-  );
+  const [products, categories] = await Promise.all([
+    queryAll<{ slug: string; updated_at: string }>(
+      "SELECT slug, updated_at FROM products WHERE is_archived = 0 AND availability != 'unavailable' ORDER BY updated_at DESC",
+    ),
+    queryAll<{ slug: string; updated_at: string }>(
+      "SELECT slug, updated_at FROM categories WHERE is_active = 1 ORDER BY sort_order",
+    ),
+  ]);
   const staticPaths = ["/", "/store", "/categories", "/deals", "/about", "/contact", "/faq", "/terms", "/privacy", "/refund-policy"];
   const urls = [
     ...staticPaths.map((path) => ({ loc: `${origin}${path}`, lastmod: null })),

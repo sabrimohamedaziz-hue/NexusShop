@@ -16,33 +16,33 @@ export async function adminReplyAction(formData: FormData) {
   const message = formString(formData, "message").slice(0, 5000);
   const internal = formChecked(formData, "internal") ? 1 : 0;
   if (!message) redirect(`/admin/support/${ticketId}?error=Write%20a%20reply%20first.`);
-  const ticket = queryOne<{ id: number; ticket_number: string; user_id: number | null; email: string; subject: string }>(
+  const ticket = await queryOne<{ id: number; ticket_number: string; user_id: number | null; email: string; subject: string }>(
     "SELECT id, ticket_number, user_id, email, subject FROM support_tickets WHERE id = ?",
     [ticketId],
   );
   if (!ticket) redirect("/admin/support?error=Ticket%20not%20found.");
   const meta = await getClientMeta();
-  transaction(() => {
-    execute(
+  await transaction(async () => {
+    await execute(
       `INSERT INTO support_messages (ticket_id, sender_user_id, sender_name, sender_type, message, is_internal)
        VALUES (?, ?, ?, 'staff', ?, ?)`,
       [ticketId, actor.id, actor.name, message, internal],
     );
     if (!internal) {
-      execute(
-        "UPDATE support_tickets SET status = CASE WHEN status IN ('open','in_progress') THEN 'waiting_customer' ELSE status END, updated_at = datetime('now') WHERE id = ?",
+      await execute(
+        "UPDATE support_tickets SET status = CASE WHEN status IN ('open','in_progress') THEN 'waiting_customer' ELSE status END, updated_at = NOW() WHERE id = ?",
         [ticketId],
       );
       if (ticket.user_id) {
-        execute(
+        await execute(
           "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
           [ticket.user_id, "Support replied", `A staff member replied to ${ticket.ticket_number}: ${ticket.subject}`, `/account/support/${ticketId}`],
         );
       }
     } else {
-      execute("UPDATE support_tickets SET updated_at = datetime('now') WHERE id = ?", [ticketId]);
+      await execute("UPDATE support_tickets SET updated_at = NOW() WHERE id = ?", [ticketId]);
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: internal ? "support.internal_note.added" : "support.staff_replied",
       entityType: "support_ticket",
@@ -53,7 +53,7 @@ export async function adminReplyAction(formData: FormData) {
     });
   });
   if (!internal && !ticket.user_id && ticket.email) {
-    queueEmail({
+    await queueEmail({
       to: ticket.email,
       subject: `[${ticket.ticket_number}] Reply from NEXUS SHOP support`,
       body: `Hello,\n\nA staff member replied to your ticket "${ticket.subject}":\n\n${message}`,
@@ -77,7 +77,7 @@ export async function updateTicketAction(formData: FormData) {
     if (!assignedTo) {
       redirect(`/admin/support/${ticketId}?error=Invalid%20assignee.`);
     }
-    const staffMember = queryOne<{ id: number }>(
+    const staffMember = await queryOne<{ id: number }>(
       `SELECT u.id FROM users u
        WHERE u.id = ? AND u.account_status = 'active'
          AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)`,
@@ -93,21 +93,21 @@ export async function updateTicketAction(formData: FormData) {
   if (!["low", "normal", "high", "urgent"].includes(priority)) {
     redirect(`/admin/support/${ticketId}?error=Invalid%20priority.`);
   }
-  const ticket = queryOne<{ ticket_number: string; user_id: number | null }>(
+  const ticket = await queryOne<{ ticket_number: string; user_id: number | null }>(
     "SELECT ticket_number, user_id FROM support_tickets WHERE id = ?",
     [ticketId],
   );
   if (!ticket) redirect("/admin/support?error=Ticket%20not%20found.");
   const meta = await getClientMeta();
-  transaction(() => {
-    execute("UPDATE support_tickets SET status = ?, priority = ?, assigned_to = ?, updated_at = datetime('now') WHERE id = ?", [status, priority, assignedTo, ticketId]);
+  await transaction(async () => {
+    await execute("UPDATE support_tickets SET status = ?, priority = ?, assigned_to = ?, updated_at = NOW() WHERE id = ?", [status, priority, assignedTo, ticketId]);
     if (ticket.user_id && ["resolved", "closed"].includes(status)) {
-      execute(
+      await execute(
         "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
         [ticket.user_id, "Support ticket updated", `${ticket.ticket_number} is now ${status.replaceAll("_", " ")}.`, `/account/support/${ticketId}`],
       );
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "support.ticket.updated",
       entityType: "support_ticket",

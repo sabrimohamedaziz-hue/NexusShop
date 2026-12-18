@@ -10,7 +10,7 @@ export const metadata = { title: "Notifications" };
 
 export default async function NotificationsPage() {
   const user = await requireUser("/account/notifications");
-  const notifications = queryAll<{
+  const notifications = await queryAll<{
     id: number;
     title: string;
     message: string;

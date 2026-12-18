@@ -27,26 +27,28 @@ export default async function CustomerDetailPage({
   const canSupport = actor.permissions.includes(PERMISSIONS.supportManage);
   const userId = parsePositiveInt(id);
   if (!userId) notFound();
-  const user = queryOne<{ id: number; name: string; email: string; account_status: string; email_verified: number; created_at: string; last_login_at: string | null }>(
+  const user = await queryOne<{ id: number; name: string; email: string; account_status: string; email_verified: number; created_at: string; last_login_at: string | null }>(
     "SELECT id, name, email, account_status, email_verified, created_at, last_login_at FROM users WHERE id = ?",
     [userId],
   );
   if (!user) notFound();
-  const settings = getSettings();
+  const [settings, roles, orders, tickets] = await Promise.all([
+    getSettings(),
+    queryAll<{ name: string; slug: string }>(
+      "SELECT r.name, r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?",
+      [user.id],
+    ),
+    queryAll<{ id: number; order_number: string; total_minor: number; currency: string; payment_status: string; fulfillment_status: string; created_at: string }>(
+      "SELECT id, order_number, total_minor, currency, payment_status, fulfillment_status, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC",
+      [user.id],
+    ),
+    queryAll<{ id: number; ticket_number: string; subject: string; status: string; created_at: string }>(
+      "SELECT id, ticket_number, subject, status, created_at FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC",
+      [user.id],
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
-  const roles = queryAll<{ name: string; slug: string }>(
-    "SELECT r.name, r.slug FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = ?",
-    [user.id],
-  );
-  const orders = queryAll<{ id: number; order_number: string; total_minor: number; currency: string; payment_status: string; fulfillment_status: string; created_at: string }>(
-    "SELECT id, order_number, total_minor, currency, payment_status, fulfillment_status, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC",
-    [user.id],
-  );
-  const tickets = queryAll<{ id: number; ticket_number: string; subject: string; status: string; created_at: string }>(
-    "SELECT id, ticket_number, subject, status, created_at FROM support_tickets WHERE user_id = ? ORDER BY created_at DESC",
-    [user.id],
-  );
   const totalSpent = orders.filter((order) => order.payment_status === "paid").reduce((sum, order) => sum + order.total_minor, 0);
   const isStaff = roles.length > 0;
 

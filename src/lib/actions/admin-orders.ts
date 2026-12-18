@@ -26,8 +26,8 @@ export async function approvePaymentAction(formData: FormData) {
 
   let autoDelivered = 0;
   let autoShortage = 0;
-  const outcome = transaction((): { ok: true } | { ok: false; redirectTo: string } => {
-    const order = queryOne<{
+  const outcome = await transaction(async (): Promise<{ ok: true } | { ok: false; redirectTo: string }> => {
+    const order = await queryOne<{
       id: number;
       order_number: string;
       user_id: number;
@@ -36,7 +36,7 @@ export async function approvePaymentAction(formData: FormData) {
       total_minor: number;
       currency: string;
     }>(
-      "SELECT id, order_number, user_id, payment_status, fulfillment_status, total_minor, currency FROM orders WHERE id = ?",
+      "SELECT id, order_number, user_id, payment_status, fulfillment_status, total_minor, currency FROM orders WHERE id = ? FOR UPDATE",
       [orderId],
     );
     if (!order) return { ok: false, redirectTo: "/admin/orders?error=Order%20not%20found." };
@@ -49,27 +49,27 @@ export async function approvePaymentAction(formData: FormData) {
     if (order.payment_status === "cancelled" || order.fulfillment_status === "cancelled") {
       return { ok: false, redirectTo: `/admin/orders/${orderId}?error=Cancelled%20orders%20cannot%20be%20approved.` };
     }
-    const payment = queryOne<{ id: number }>(
-      "SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+    const payment = await queryOne<{ id: number }>(
+      "SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE",
       [orderId],
     );
     if (!payment) return { ok: false, redirectTo: `/admin/orders/${orderId}?error=No%20payment%20record%20exists.` };
 
-    execute(
-      "UPDATE payments SET status = 'paid', reviewed_by = ?, reviewed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+    await execute(
+      "UPDATE payments SET status = 'paid', reviewed_by = ?, reviewed_at = NOW(), updated_at = NOW() WHERE id = ?",
       [actor.id, payment.id],
     );
-    execute(
-      "UPDATE orders SET payment_status = 'paid', fulfillment_status = 'processing', updated_at = datetime('now') WHERE id = ? AND payment_status NOT IN ('paid','refunded','cancelled')",
+    await execute(
+      "UPDATE orders SET payment_status = 'paid', fulfillment_status = 'processing', updated_at = NOW() WHERE id = ? AND payment_status NOT IN ('paid','refunded','cancelled')",
       [orderId],
     );
-    execute(
+    await execute(
       "INSERT INTO payment_transactions (payment_id, type, amount_minor, actor_id, metadata) VALUES (?, 'approved', ?, ?, ?)",
       [payment.id, order.total_minor, actor.id, JSON.stringify({ orderNumber: order.order_number })],
     );
 
-    const automaticDeliveries = queryAll<{ id: number; product_id: number | null }>(
-      "SELECT id, product_id FROM deliveries WHERE order_id = ? AND delivery_type = 'automatic' AND status = 'pending'",
+    const automaticDeliveries = await queryAll<{ id: number; product_id: number | null }>(
+      "SELECT id, product_id FROM deliveries WHERE order_id = ? AND delivery_type = 'automatic' AND status = 'pending' FOR UPDATE",
       [orderId],
     );
     for (const delivery of automaticDeliveries) {
@@ -77,43 +77,46 @@ export async function approvePaymentAction(formData: FormData) {
         autoShortage += 1;
         continue;
       }
-      const stock = queryOne<{ id: number; encrypted_payload: string }>(
-        "SELECT id, encrypted_payload FROM digital_stock WHERE product_id = ? AND status = 'available' ORDER BY id LIMIT 1",
+      const stock = await queryOne<{ id: number; encrypted_payload: string }>(
+        "SELECT id, encrypted_payload FROM digital_stock WHERE product_id = ? AND status = 'available' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED",
         [delivery.product_id],
       );
       if (!stock) {
         autoShortage += 1;
         continue;
       }
-      execute(
-        "UPDATE deliveries SET status = 'delivered', encrypted_payload = ?, payload_hint = 'Automatic digital delivery', delivered_by = ?, delivered_at = datetime('now') WHERE id = ?",
+      await execute(
+        "UPDATE deliveries SET status = 'delivered', encrypted_payload = ?, payload_hint = 'Automatic digital delivery', delivered_by = ?, delivered_at = NOW() WHERE id = ?",
         [stock.encrypted_payload, actor.id, delivery.id],
       );
-      execute(
-        "UPDATE digital_stock SET status = 'assigned', assigned_delivery_id = ?, assigned_at = datetime('now') WHERE id = ?",
+      await execute(
+        "UPDATE digital_stock SET status = 'assigned', assigned_delivery_id = ?, assigned_at = NOW() WHERE id = ?",
         [delivery.id, stock.id],
       );
       autoDelivered += 1;
     }
 
-    const remaining = queryOne<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM deliveries WHERE order_id = ? AND status = 'pending'",
-      [orderId],
-    )?.count ?? 0;
+    const remaining =
+      (
+        await queryOne<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM deliveries WHERE order_id = ? AND status = 'pending'",
+          [orderId],
+        )
+      )?.count ?? 0;
     if (remaining === 0) {
-      execute("UPDATE orders SET fulfillment_status = 'ready', updated_at = datetime('now') WHERE id = ?", [orderId]);
+      await execute("UPDATE orders SET fulfillment_status = 'ready', updated_at = NOW() WHERE id = ?", [orderId]);
     }
     if (autoShortage > 0) {
-      execute(
-        "UPDATE orders SET internal_notes = COALESCE(internal_notes || char(10), '') || ? WHERE id = ?",
+      await execute(
+        "UPDATE orders SET internal_notes = COALESCE(internal_notes || E'\\n', '') || ? WHERE id = ?",
         [`[auto] ${autoShortage} automatic delivery item(s) could not be assigned due to missing stock.`, orderId],
       );
     }
-    execute(
+    await execute(
       "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
       [order.user_id, "Payment verified", `Payment for ${order.order_number} was verified. Fulfilment is in progress.`, `/account/orders/${orderId}`],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "payment_verified",
       message: "Payment verified. Fulfilment has started.",
@@ -121,7 +124,7 @@ export async function approvePaymentAction(formData: FormData) {
       actorType: "staff",
     });
     if (autoDelivered > 0) {
-      addOrderEvent({
+      await addOrderEvent({
         orderId,
         eventType: "automatic_delivery",
         message: `${autoDelivered} item(s) were delivered automatically from verified stock.`,
@@ -129,7 +132,7 @@ export async function approvePaymentAction(formData: FormData) {
         actorType: "system",
       });
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "payment.approved",
       entityType: "order",
@@ -156,33 +159,33 @@ export async function rejectPaymentAction(formData: FormData) {
   const reason = formString(formData, "reason").slice(0, 500) || "Payment could not be verified.";
   const meta = await getClientMeta();
 
-  const outcome = transaction((): { ok: true } | { ok: false; redirectTo: string } => {
-    const order = queryOne<{ id: number; order_number: string; user_id: number; payment_status: string; fulfillment_status: string }>(
-      "SELECT id, order_number, user_id, payment_status, fulfillment_status FROM orders WHERE id = ?",
+  const outcome = await transaction(async (): Promise<{ ok: true } | { ok: false; redirectTo: string }> => {
+    const order = await queryOne<{ id: number; order_number: string; user_id: number; payment_status: string; fulfillment_status: string }>(
+      "SELECT id, order_number, user_id, payment_status, fulfillment_status FROM orders WHERE id = ? FOR UPDATE",
       [orderId],
     );
     if (!order) return { ok: false, redirectTo: "/admin/orders?error=Order%20not%20found." };
     if (["paid", "refunded", "cancelled"].includes(order.payment_status) || order.fulfillment_status === "cancelled") {
       return { ok: false, redirectTo: `/admin/orders/${orderId}?error=Cannot%20reject%20a%20${order.payment_status}%20or%20cancelled%20order.` };
     }
-    const payment = queryOne<{ id: number }>("SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1", [orderId]);
+    const payment = await queryOne<{ id: number }>("SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [orderId]);
     if (payment) {
-      execute("UPDATE payments SET status = 'failed', reviewed_by = ?, reviewed_at = datetime('now'), notes = ?, updated_at = datetime('now') WHERE id = ?", [actor.id, reason, payment.id]);
-      execute("INSERT INTO payment_transactions (payment_id, type, actor_id, metadata) VALUES (?, 'rejected', ?, ?)", [payment.id, actor.id, JSON.stringify({ reason })]);
+      await execute("UPDATE payments SET status = 'failed', reviewed_by = ?, reviewed_at = NOW(), notes = ?, updated_at = NOW() WHERE id = ?", [actor.id, reason, payment.id]);
+      await execute("INSERT INTO payment_transactions (payment_id, type, actor_id, metadata) VALUES (?, 'rejected', ?, ?)", [payment.id, actor.id, JSON.stringify({ reason })]);
     }
-    execute("UPDATE orders SET payment_status = 'failed', updated_at = datetime('now') WHERE id = ?", [orderId]);
-    execute(
+    await execute("UPDATE orders SET payment_status = 'failed', updated_at = NOW() WHERE id = ?", [orderId]);
+    await execute(
       "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
       [order.user_id, "Payment needs attention", `We could not verify the payment for ${order.order_number}. Contact support with your payment reference.`, `/account/orders/${orderId}`],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "payment_rejected",
       message: "Payment could not be verified. Contact support with your payment reference.",
       actorId: actor.id,
       actorType: "staff",
     });
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "payment.rejected",
       entityType: "order",
@@ -211,9 +214,9 @@ export async function updateFulfillmentAction(formData: FormData) {
     orderErr(orderId, "Invalid fulfilment status.");
   }
   const meta = await getClientMeta();
-  const outcome = transaction((): { ok: true } | { ok: false; redirectTo: string } => {
-    const order = queryOne<{ order_number: string; user_id: number; payment_status: string; fulfillment_status: string }>(
-      "SELECT order_number, user_id, payment_status, fulfillment_status FROM orders WHERE id = ?",
+  const outcome = await transaction(async (): Promise<{ ok: true } | { ok: false; redirectTo: string }> => {
+    const order = await queryOne<{ order_number: string; user_id: number; payment_status: string; fulfillment_status: string }>(
+      "SELECT order_number, user_id, payment_status, fulfillment_status FROM orders WHERE id = ? FOR UPDATE",
       [orderId],
     );
     if (!order) return { ok: false, redirectTo: "/admin/orders?error=Order%20not%20found." };
@@ -230,53 +233,56 @@ export async function updateFulfillmentAction(formData: FormData) {
       return { ok: false, redirectTo: `/admin/orders/${orderId}?error=Verify%20payment%20before%20advancing%20fulfilment.` };
     }
     if (status === "completed") {
-      const pending = queryOne<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM deliveries WHERE order_id = ? AND status != 'delivered'",
-        [orderId],
-      )?.count ?? 0;
+      const pending =
+        (
+          await queryOne<{ count: number }>(
+            "SELECT COUNT(*) AS count FROM deliveries WHERE order_id = ? AND status != 'delivered'",
+            [orderId],
+          )
+        )?.count ?? 0;
       if (pending > 0) {
         return { ok: false, redirectTo: `/admin/orders/${orderId}?error=Deliver%20all%20items%20before%20completing%20the%20order.` };
       }
     }
-    execute("UPDATE orders SET fulfillment_status = ?, updated_at = datetime('now') WHERE id = ?", [status, orderId]);
+    await execute("UPDATE orders SET fulfillment_status = ?, updated_at = NOW() WHERE id = ?", [status, orderId]);
     if (status === "cancelled") {
       if (["pending", "verification"].includes(order.payment_status)) {
-        execute("UPDATE orders SET payment_status = 'cancelled', updated_at = datetime('now') WHERE id = ?", [orderId]);
-        execute(
-          "UPDATE payments SET status = 'cancelled', updated_at = datetime('now') WHERE order_id = ? AND status IN ('pending', 'verification')",
+        await execute("UPDATE orders SET payment_status = 'cancelled', updated_at = NOW() WHERE id = ?", [orderId]);
+        await execute(
+          "UPDATE payments SET status = 'cancelled', updated_at = NOW() WHERE order_id = ? AND status IN ('pending', 'verification')",
           [orderId],
         );
       }
       // Restore manual stock_quantity for products that track it.
-      const items = queryAll<{ product_id: number | null; quantity: number }>(
+      const items = await queryAll<{ product_id: number | null; quantity: number }>(
         "SELECT product_id, quantity FROM order_items WHERE order_id = ?",
         [orderId],
       );
       for (const item of items) {
         if (item.product_id) {
-          execute(
+          await execute(
             `UPDATE products
              SET stock_quantity = CASE WHEN stock_quantity IS NOT NULL THEN stock_quantity + ? ELSE NULL END,
                  availability = CASE WHEN stock_quantity = 0 AND availability = 'out_of_stock' THEN 'in_stock' ELSE availability END,
-                 updated_at = datetime('now')
+                 updated_at = NOW()
              WHERE id = ?`,
             [item.quantity, item.product_id],
           );
         }
       }
     }
-    execute(
+    await execute(
       "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
       [order.user_id, "Order updated", `Order ${order.order_number} is now marked ${status}.`, `/account/orders/${orderId}`],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "fulfillment_updated",
       message: `Order status changed to ${status.replaceAll("_", " ")}.`,
       actorId: actor.id,
       actorType: "staff",
     });
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "order.fulfillment.updated",
       entityType: "order",
@@ -310,17 +316,17 @@ export async function fulfillDeliveryAction(formData: FormData) {
     redirect("/admin/orders?error=Enter%20the%20delivery%20content.");
   }
   const meta = await getClientMeta();
-  const outcome = transaction((): { ok: true; orderId: number } | { ok: false; redirectTo: string } => {
-    const delivery = queryOne<{ id: number; order_id: number; status: string; product_id: number | null }>(
-      "SELECT id, order_id, status, product_id FROM deliveries WHERE id = ?",
+  const outcome = await transaction(async (): Promise<{ ok: true; orderId: number } | { ok: false; redirectTo: string }> => {
+    const delivery = await queryOne<{ id: number; order_id: number; status: string; product_id: number | null }>(
+      "SELECT id, order_id, status, product_id FROM deliveries WHERE id = ? FOR UPDATE",
       [deliveryId],
     );
     if (!delivery) return { ok: false, redirectTo: "/admin/orders?error=Delivery%20not%20found." };
     if (delivery.status === "delivered") {
       return { ok: false, redirectTo: `/admin/orders/${delivery.order_id}?error=This%20item%20is%20already%20delivered.` };
     }
-    const order = queryOne<{ order_number: string; user_id: number; payment_status: string; fulfillment_status: string }>(
-      "SELECT order_number, user_id, payment_status, fulfillment_status FROM orders WHERE id = ?",
+    const order = await queryOne<{ order_number: string; user_id: number; payment_status: string; fulfillment_status: string }>(
+      "SELECT order_number, user_id, payment_status, fulfillment_status FROM orders WHERE id = ? FOR UPDATE",
       [delivery.order_id],
     );
     if (!order) return { ok: false, redirectTo: "/admin/orders?error=Order%20not%20found." };
@@ -330,29 +336,32 @@ export async function fulfillDeliveryAction(formData: FormData) {
     if (order.fulfillment_status === "cancelled") {
       return { ok: false, redirectTo: `/admin/orders/${delivery.order_id}?error=This%20order%20is%20cancelled.` };
     }
-    execute(
-      "UPDATE deliveries SET status = 'delivered', encrypted_payload = ?, payload_hint = 'Manual delivery', delivered_by = ?, delivered_at = datetime('now') WHERE id = ?",
+    await execute(
+      "UPDATE deliveries SET status = 'delivered', encrypted_payload = ?, payload_hint = 'Manual delivery', delivered_by = ?, delivered_at = NOW() WHERE id = ?",
       [encryptSensitive(payload), actor.id, deliveryId],
     );
-    const pending = queryOne<{ count: number }>(
-      "SELECT COUNT(*) AS count FROM deliveries WHERE order_id = ? AND status != 'delivered'",
-      [delivery.order_id],
-    )?.count ?? 0;
+    const pending =
+      (
+        await queryOne<{ count: number }>(
+          "SELECT COUNT(*) AS count FROM deliveries WHERE order_id = ? AND status != 'delivered'",
+          [delivery.order_id],
+        )
+      )?.count ?? 0;
     if (pending === 0) {
-      execute("UPDATE orders SET fulfillment_status = 'ready', updated_at = datetime('now') WHERE id = ?", [delivery.order_id]);
+      await execute("UPDATE orders SET fulfillment_status = 'ready', updated_at = NOW() WHERE id = ?", [delivery.order_id]);
     }
-    execute(
+    await execute(
       "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
       [order.user_id, "Digital delivery available", `A delivery for ${order.order_number} is ready in your order details.`, `/account/orders/${delivery.order_id}`],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId: delivery.order_id,
       eventType: "delivery_completed",
       message: "A digital item was delivered. Open your order details to view it.",
       actorId: actor.id,
       actorType: "staff",
     });
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "delivery.fulfilled",
       entityType: "delivery",
@@ -378,14 +387,14 @@ export async function addOrderNoteAction(formData: FormData) {
   const note = formString(formData, "note").slice(0, 2000);
   if (!note) orderErr(orderId, "Write a note first.");
   const meta = await getClientMeta();
-  const exists = transaction(() => {
-    const order = queryOne<{ id: number }>("SELECT id FROM orders WHERE id = ?", [orderId]);
+  const exists = await transaction(async () => {
+    const order = await queryOne<{ id: number }>("SELECT id FROM orders WHERE id = ? FOR UPDATE", [orderId]);
     if (!order) return false;
-    execute(
-      "UPDATE orders SET internal_notes = COALESCE(internal_notes || char(10), '') || ?, updated_at = datetime('now') WHERE id = ?",
+    await execute(
+      "UPDATE orders SET internal_notes = COALESCE(internal_notes || E'\\n', '') || ?, updated_at = NOW() WHERE id = ?",
       [`[${new Date().toISOString().slice(0, 16)} · ${actor.name}] ${note}`, orderId],
     );
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "order.note.added",
       entityType: "order",
@@ -394,7 +403,7 @@ export async function addOrderNoteAction(formData: FormData) {
       ip: meta.ip,
       userAgent: meta.userAgent,
     });
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "internal_note",
       message: note,
@@ -416,33 +425,33 @@ export async function recordRefundAction(formData: FormData) {
   const reason = formString(formData, "reason").slice(0, 500);
   if (!reason) orderErr(orderId, "Add a refund reason.");
   const meta = await getClientMeta();
-  const outcome = transaction((): { ok: true } | { ok: false; redirectTo: string } => {
-    const order = queryOne<{ order_number: string; user_id: number; payment_status: string; total_minor: number }>(
-      "SELECT order_number, user_id, payment_status, total_minor FROM orders WHERE id = ?",
+  const outcome = await transaction(async (): Promise<{ ok: true } | { ok: false; redirectTo: string }> => {
+    const order = await queryOne<{ order_number: string; user_id: number; payment_status: string; total_minor: number }>(
+      "SELECT order_number, user_id, payment_status, total_minor FROM orders WHERE id = ? FOR UPDATE",
       [orderId],
     );
     if (!order) return { ok: false, redirectTo: "/admin/orders?error=Order%20not%20found." };
     if (order.payment_status !== "paid") {
       return { ok: false, redirectTo: `/admin/orders/${orderId}?error=Only%20paid%20orders%20can%20be%20refunded.` };
     }
-    const payment = queryOne<{ id: number }>("SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1", [orderId]);
+    const payment = await queryOne<{ id: number }>("SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [orderId]);
     if (payment) {
-      execute("UPDATE payments SET status = 'refunded', notes = ?, updated_at = datetime('now') WHERE id = ?", [reason, payment.id]);
-      execute("INSERT INTO payment_transactions (payment_id, type, amount_minor, actor_id, metadata) VALUES (?, 'refund_recorded', ?, ?, ?)", [payment.id, order.total_minor, actor.id, JSON.stringify({ reason })]);
+      await execute("UPDATE payments SET status = 'refunded', notes = ?, updated_at = NOW() WHERE id = ?", [reason, payment.id]);
+      await execute("INSERT INTO payment_transactions (payment_id, type, amount_minor, actor_id, metadata) VALUES (?, 'refund_recorded', ?, ?, ?)", [payment.id, order.total_minor, actor.id, JSON.stringify({ reason })]);
     }
-    execute("UPDATE orders SET payment_status = 'refunded', fulfillment_status = 'cancelled', updated_at = datetime('now') WHERE id = ?", [orderId]);
-    execute(
+    await execute("UPDATE orders SET payment_status = 'refunded', fulfillment_status = 'cancelled', updated_at = NOW() WHERE id = ?", [orderId]);
+    await execute(
       "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
       [order.user_id, "Refund recorded", `A refund has been recorded for ${order.order_number}. Contact support if you have questions about the payment provider.`, `/account/orders/${orderId}`],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "refund_recorded",
       message: "A refund has been recorded for this order.",
       actorId: actor.id,
       actorType: "staff",
     });
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "payment.refund.recorded",
       entityType: "order",

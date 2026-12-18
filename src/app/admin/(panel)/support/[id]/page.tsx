@@ -26,21 +26,23 @@ export default async function AdminTicketPage({
   const canOrders = actor.permissions.includes(PERMISSIONS.ordersManage);
   const ticketId = parsePositiveInt(id);
   if (!ticketId) notFound();
-  const ticket = queryOne<{ id: number; ticket_number: string; subject: string; status: string; priority: string; name: string; email: string; user_id: number | null; order_id: number | null; order_number: string | null; assigned_to: number | null; created_at: string; updated_at: string }>(
+  const ticket = await queryOne<{ id: number; ticket_number: string; subject: string; status: string; priority: string; name: string; email: string; user_id: number | null; order_id: number | null; order_number: string | null; assigned_to: number | null; created_at: string; updated_at: string }>(
     `SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.name, t.email, t.user_id,
             t.order_id, o.order_number, t.assigned_to, t.created_at, t.updated_at
      FROM support_tickets t LEFT JOIN orders o ON o.id = t.order_id WHERE t.id = ?`,
     [ticketId],
   );
   if (!ticket) notFound();
-  const messages = queryAll<{ id: number; sender_name: string; sender_type: string; message: string; is_internal: number; created_at: string }>(
-    "SELECT id, sender_name, sender_type, message, is_internal, created_at FROM support_messages WHERE ticket_id = ? ORDER BY created_at, id",
-    [ticket.id],
-  );
-  const staff = queryAll<{ id: number; name: string }>(
-    `SELECT DISTINCT u.id, u.name FROM users u JOIN user_roles ur ON ur.user_id = u.id
-     WHERE u.account_status = 'active' ORDER BY u.name`,
-  );
+  const [messages, staff] = await Promise.all([
+    queryAll<{ id: number; sender_name: string; sender_type: string; message: string; is_internal: number; created_at: string }>(
+      "SELECT id, sender_name, sender_type, message, is_internal, created_at FROM support_messages WHERE ticket_id = ? ORDER BY created_at, id",
+      [ticket.id],
+    ),
+    queryAll<{ id: number; name: string }>(
+      `SELECT DISTINCT u.id, u.name FROM users u JOIN user_roles ur ON ur.user_id = u.id
+       WHERE u.account_status = 'active' ORDER BY u.name`,
+    ),
+  ]);
 
   return (
     <>

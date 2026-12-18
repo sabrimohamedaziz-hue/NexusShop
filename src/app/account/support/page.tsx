@@ -25,7 +25,7 @@ export default async function SupportPage({
 }) {
   const params = await searchParams;
   const user = await requireUser("/account/support");
-  const tickets = queryAll<Ticket>(
+  const tickets = await queryAll<Ticket>(
     `SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.updated_at,
             (SELECT COUNT(*) FROM support_messages m WHERE m.ticket_id = t.id AND m.is_internal = 0) AS message_count
      FROM support_tickets t WHERE t.user_id = ? ORDER BY t.updated_at DESC`,

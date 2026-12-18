@@ -16,9 +16,11 @@ export default async function NewCouponPage({
 }) {
   await requirePermission(PERMISSIONS.couponsManage);
   const params = await searchParams;
-  const settings = getSettings();
-  const categories = queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name");
-  const products = queryAll<ProductRow>("SELECT * FROM products WHERE is_archived = 0 ORDER BY name");
+  const [settings, categories, products] = await Promise.all([
+    getSettings(),
+    queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name"),
+    queryAll<ProductRow>("SELECT * FROM products WHERE is_archived = 0 ORDER BY name"),
+  ]);
   return (
     <>
       <div className="page-head">

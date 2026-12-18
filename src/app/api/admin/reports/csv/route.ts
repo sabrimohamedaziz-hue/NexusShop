@@ -27,7 +27,7 @@ export async function GET(request: Request) {
   const toRaw = sp.get("to")?.trim() ?? "";
   const from = isIsoDate(fromRaw) ? fromRaw : null;
   const to = isIsoDate(toRaw) ? toRaw : null;
-  const settings = getSettings();
+  const settings = await getSettings();
   const exponent = Math.max(0, Math.min(4, Number(settings.currency_exponent ?? 3)));
   const fmt = (minor: number) => (minor / 10 ** exponent).toFixed(exponent);
 
@@ -35,14 +35,14 @@ export async function GET(request: Request) {
   const params: string[] = [];
   if (from) {
     where.push("created_at >= ?");
-    params.push(`${from} 00:00:00`);
+    params.push(`${from}T00:00:00Z`);
   }
   if (to) {
     where.push("created_at < ?");
-    params.push(`${nextDayUtc(to)} 00:00:00`);
+    params.push(`${nextDayUtc(to)}T00:00:00Z`);
   }
 
-  const rows = queryAll<{
+  const rows = await queryAll<{
     order_number: string;
     created_at: string;
     customer_name: string;

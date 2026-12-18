@@ -34,7 +34,7 @@ export async function placeOrderAction(formData: FormData) {
   if (!user) redirect("/login?next=/checkout");
   if (user.account_status !== "active") redirect("/checkout?error=Your%20account%20is%20suspended.");
 
-  const settings = getSettings();
+  const settings = await getSettings();
   if (settings.maintenance_mode === "true" && user.roles.length === 0) {
     redirect("/checkout?error=Checkout%20is%20temporarily%20paused%20for%20maintenance.");
   }
@@ -65,13 +65,14 @@ export async function placeOrderAction(formData: FormData) {
     .filter(Boolean)
     .join("\n");
 
-  const outcome = transaction((): { ok: true; orderId: number; total: number } | { ok: false; redirectTo: string } => {
-    const items = queryAll<CheckoutItem>(
+  const outcome = await transaction(async (): Promise<{ ok: true; orderId: number; total: number } | { ok: false; redirectTo: string }> => {
+    const items = await queryAll<CheckoutItem>(
       `SELECT p.id AS product_id, p.name, p.slug, p.product_type, p.platform, p.region,
               p.price_minor, ci.quantity, p.category_id, p.delivery_type,
               p.availability, p.is_archived, p.stock_quantity
        FROM cart_items ci JOIN products p ON p.id = ci.product_id
-       WHERE ci.cart_id = ?`,
+       WHERE ci.cart_id = ?
+       FOR UPDATE OF p`,
       [cart.id],
     );
     if (items.length === 0) {
@@ -89,7 +90,7 @@ export async function placeOrderAction(formData: FormData) {
       }
     }
 
-    const provider = queryOne<{ slug: string; name: string; is_enabled: number }>(
+    const provider = await queryOne<{ slug: string; name: string; is_enabled: number }>(
       "SELECT slug, name, is_enabled FROM payment_providers WHERE slug = ? AND is_enabled = 1",
       [paymentMethod],
     );
@@ -98,12 +99,12 @@ export async function placeOrderAction(formData: FormData) {
     }
 
     const subtotal = items.reduce((sum, item) => sum + item.price_minor * item.quantity, 0);
-    const currentCart = queryOne<{ coupon_code: string | null }>(
+    const currentCart = await queryOne<{ coupon_code: string | null }>(
       "SELECT coupon_code FROM carts WHERE id = ?",
       [cart.id],
     );
     const coupon = currentCart?.coupon_code
-      ? validateCoupon(currentCart.coupon_code, items, user.id)
+      ? await validateCoupon(currentCart.coupon_code, items, user.id)
       : null;
     if (currentCart?.coupon_code && !coupon?.ok) {
       return {
@@ -116,12 +117,13 @@ export async function placeOrderAction(formData: FormData) {
     const tax = Math.round(((subtotal - discount) * taxRate) / 100);
     const total = Math.max(0, subtotal - discount + tax);
 
-    const order = execute(
+    const order = await execute(
       `INSERT INTO orders
         (order_number, user_id, customer_name, customer_email, subtotal_minor, discount_minor,
          tax_minor, total_minor, currency, coupon_id, coupon_code, payment_method,
          payment_status, fulfillment_status, customer_note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?)
+       RETURNING id`,
       [
         number, user.id, customerName, user.email, subtotal, discount, tax, total,
         settings.currency || "TND", coupon?.ok ? coupon.coupon.id : null,
@@ -132,11 +134,12 @@ export async function placeOrderAction(formData: FormData) {
 
     for (const item of items) {
       const lineTotal = item.price_minor * item.quantity;
-      const orderItem = execute(
+      const orderItem = await execute(
         `INSERT INTO order_items
           (order_id, product_id, product_name, product_slug, product_type, platform, region,
            unit_price_minor, quantity, line_total_minor, delivery_type)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
         [
           orderId, item.product_id, item.name, item.slug, item.product_type,
           item.platform, item.region, item.price_minor, item.quantity, lineTotal,
@@ -146,7 +149,7 @@ export async function placeOrderAction(formData: FormData) {
       // Automatic digital products get one delivery row per unit so each unit receives a unique code.
       const deliveryCount = item.delivery_type === "automatic" ? item.quantity : 1;
       for (let unit = 0; unit < deliveryCount; unit += 1) {
-        execute(
+        await execute(
           `INSERT INTO deliveries
             (order_id, order_item_id, product_id, delivery_type, status, notes)
            VALUES (?, ?, ?, ?, 'pending', ?)`,
@@ -163,48 +166,49 @@ export async function placeOrderAction(formData: FormData) {
       }
       if (item.stock_quantity !== null) {
         const nextStock = Math.max(0, item.stock_quantity - item.quantity);
-        execute(
+        await execute(
           `UPDATE products
            SET stock_quantity = ?,
                availability = CASE WHEN ? = 0 AND availability = 'in_stock' THEN 'out_of_stock' ELSE availability END,
-               updated_at = datetime('now')
+               updated_at = NOW()
            WHERE id = ?`,
           [nextStock, nextStock, item.product_id],
         );
       }
     }
 
-    const payment = execute(
+    const payment = await execute(
       `INSERT INTO payments (order_id, provider, status, amount_minor, currency, instructions)
-       VALUES (?, ?, 'pending', ?, ?, ?)`,
+       VALUES (?, ?, 'pending', ?, ?, ?)
+       RETURNING id`,
       [orderId, provider.slug, total, settings.currency || "TND", instructions],
     );
-    execute(
+    await execute(
       `INSERT INTO payment_transactions (payment_id, type, amount_minor, actor_id, metadata)
        VALUES (?, 'created', ?, ?, ?)`,
       [payment.lastInsertRowid, total, user.id, JSON.stringify({ orderNumber: number, provider: provider.slug })],
     );
 
     if (coupon?.ok) {
-      execute("UPDATE coupons SET used_count = used_count + 1, updated_at = datetime('now') WHERE id = ?", [coupon.coupon.id]);
-      execute(
+      await execute("UPDATE coupons SET used_count = used_count + 1, updated_at = NOW() WHERE id = ?", [coupon.coupon.id]);
+      await execute(
         "INSERT INTO coupon_redemptions (coupon_id, user_id, order_id, discount_minor) VALUES (?, ?, ?, ?)",
         [coupon.coupon.id, user.id, orderId, discount],
       );
     }
 
-    execute(
+    await execute(
       "INSERT INTO notifications (user_id, title, message, link) VALUES (?, ?, ?, ?)",
       [user.id, "Order received", `Order ${number} has been created. Complete payment to start fulfilment.`, `/account/orders/${orderId}`],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "order_created",
       message: "Order placed. Awaiting payment.",
       actorId: user.id,
       actorType: "customer",
     });
-    recordAudit({
+    await recordAudit({
       actorId: user.id,
       action: "order.created",
       entityType: "order",
@@ -213,7 +217,7 @@ export async function placeOrderAction(formData: FormData) {
       ip: meta.ip,
       userAgent: meta.userAgent,
     });
-    clearCart(cart.id);
+    await clearCart(cart.id);
     return { ok: true, orderId, total };
   });
 
@@ -223,7 +227,7 @@ export async function placeOrderAction(formData: FormData) {
 
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
-  queueEmail({
+  await queueEmail({
     to: user.email,
     subject: `Order ${number} received — NEXUS SHOP`,
     body: `Hello ${customerName},\n\nThank you for your order ${number} totaling ${formatMoney(outcome.total, settings.currency || "TND", symbol, exponent)}.\n\nTrack your order and submit your payment reference here:\n${appUrl(`/account/orders/${outcome.orderId}`)}`,
@@ -245,41 +249,41 @@ export async function submitPaymentReferenceAction(formData: FormData) {
     redirect(`/account/orders/${orderId}?error=Enter%20a%20payment%20reference.`);
   }
   const meta = await getClientMeta();
-  const outcome = transaction((): { ok: true } | { ok: false; redirectTo: string } => {
-    const order = queryOne<{ id: number; payment_status: string; fulfillment_status: string; order_number: string }>(
-      "SELECT id, payment_status, fulfillment_status, order_number FROM orders WHERE id = ? AND user_id = ?",
+  const outcome = await transaction(async (): Promise<{ ok: true } | { ok: false; redirectTo: string }> => {
+    const order = await queryOne<{ id: number; payment_status: string; fulfillment_status: string; order_number: string }>(
+      "SELECT id, payment_status, fulfillment_status, order_number FROM orders WHERE id = ? AND user_id = ? FOR UPDATE",
       [orderId, user.id],
     );
     if (!order) return { ok: false, redirectTo: "/account/orders?error=Order%20not%20found." };
     if (order.fulfillment_status === "cancelled" || !["pending", "verification"].includes(order.payment_status)) {
       return { ok: false, redirectTo: `/account/orders/${orderId}?error=This%20order%20cannot%20accept%20a%20payment%20reference.` };
     }
-    const payment = queryOne<{ id: number }>(
+    const payment = await queryOne<{ id: number }>(
       "SELECT id FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
       [orderId],
     );
     if (payment) {
-      execute(
-        "UPDATE payments SET reference = ?, status = 'verification', updated_at = datetime('now') WHERE id = ?",
+      await execute(
+        "UPDATE payments SET reference = ?, status = 'verification', updated_at = NOW() WHERE id = ?",
         [reference, payment.id],
       );
-      execute(
+      await execute(
         "INSERT INTO payment_transactions (payment_id, type, reference, actor_id) VALUES (?, 'reference_submitted', ?, ?)",
         [payment.id, reference, user.id],
       );
     }
-    execute(
-      "UPDATE orders SET payment_status = 'verification', updated_at = datetime('now') WHERE id = ?",
+    await execute(
+      "UPDATE orders SET payment_status = 'verification', updated_at = NOW() WHERE id = ?",
       [orderId],
     );
-    addOrderEvent({
+    await addOrderEvent({
       orderId,
       eventType: "payment_reference_submitted",
       message: "Payment reference submitted for verification.",
       actorId: user.id,
       actorType: "customer",
     });
-    recordAudit({
+    await recordAudit({
       actorId: user.id,
       action: "payment.reference.submitted",
       entityType: "order",

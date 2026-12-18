@@ -2,7 +2,7 @@ import { queryOne } from "@/lib/db";
 
 export async function GET() {
   try {
-    const result = queryOne<{ ok: number }>("SELECT 1 AS ok");
+    const result = await queryOne<{ ok: number }>("SELECT 1 AS ok");
     return Response.json({
       status: result?.ok === 1 ? "ok" : "degraded",
       database: result?.ok === 1 ? "ok" : "degraded",

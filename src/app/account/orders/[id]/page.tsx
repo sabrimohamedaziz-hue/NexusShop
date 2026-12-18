@@ -82,7 +82,7 @@ export default async function OrderDetailPage({
   const user = await requireUser("/account/orders");
   const orderId = parsePositiveInt(id);
   if (!orderId) notFound();
-  const order = queryOne<Order>(
+  const order = await queryOne<Order>(
     `SELECT id, order_number, customer_name, customer_email, subtotal_minor, discount_minor,
             tax_minor, total_minor, currency, coupon_code, payment_method, payment_status,
             fulfillment_status, customer_note, created_at, updated_at
@@ -91,33 +91,35 @@ export default async function OrderDetailPage({
   );
   if (!order) notFound();
 
-  const settings = getSettings();
+  const [settings, items, payment, deliveries, orderEvents] = await Promise.all([
+    getSettings(),
+    queryAll<OrderItem>(
+      `SELECT oi.id, oi.product_name, oi.product_slug, p.slug AS live_slug, oi.unit_price_minor,
+              oi.quantity, oi.line_total_minor, oi.platform, oi.region
+       FROM order_items oi
+       LEFT JOIN products p ON p.id = oi.product_id AND p.is_archived = 0
+       WHERE oi.order_id = ? ORDER BY oi.id`,
+      [order.id],
+    ),
+    queryOne<Payment>(
+      "SELECT id, provider, status, amount_minor, currency, reference, instructions, reviewed_at, notes, created_at FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
+      [order.id],
+    ),
+    queryAll<Delivery>(
+      `SELECT d.id, d.order_item_id, oi.product_name, d.status, d.delivery_type,
+              d.encrypted_payload, d.payload_hint, d.delivered_at
+       FROM deliveries d JOIN order_items oi ON oi.id = d.order_item_id
+       WHERE d.order_id = ? ORDER BY d.id`,
+      [order.id],
+    ),
+    queryAll<{ id: number; event_type: string; message: string; actor_type: string; created_at: string }>(
+      `SELECT id, event_type, message, actor_type, created_at FROM order_events
+       WHERE order_id = ? AND is_customer_visible = 1 ORDER BY created_at, id`,
+      [order.id],
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
-  const items = queryAll<OrderItem>(
-    `SELECT oi.id, oi.product_name, oi.product_slug, p.slug AS live_slug, oi.unit_price_minor,
-            oi.quantity, oi.line_total_minor, oi.platform, oi.region
-     FROM order_items oi
-     LEFT JOIN products p ON p.id = oi.product_id AND p.is_archived = 0
-     WHERE oi.order_id = ? ORDER BY oi.id`,
-    [order.id],
-  );
-  const payment = queryOne<Payment>(
-    "SELECT id, provider, status, amount_minor, currency, reference, instructions, reviewed_at, notes, created_at FROM payments WHERE order_id = ? ORDER BY id DESC LIMIT 1",
-    [order.id],
-  );
-  const deliveries = queryAll<Delivery>(
-    `SELECT d.id, d.order_item_id, oi.product_name, d.status, d.delivery_type,
-            d.encrypted_payload, d.payload_hint, d.delivered_at
-     FROM deliveries d JOIN order_items oi ON oi.id = d.order_item_id
-     WHERE d.order_id = ? ORDER BY d.id`,
-    [order.id],
-  );
-  const orderEvents = queryAll<{ id: number; event_type: string; message: string; actor_type: string; created_at: string }>(
-    `SELECT id, event_type, message, actor_type, created_at FROM order_events
-     WHERE order_id = ? AND is_customer_visible = 1 ORDER BY created_at, id`,
-    [order.id],
-  );
 
   const delivered = deliveries
     .filter((delivery) => delivery.status === "delivered" && delivery.encrypted_payload)

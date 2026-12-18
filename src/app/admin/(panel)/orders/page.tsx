@@ -34,7 +34,7 @@ export default async function AdminOrdersPage({
 }) {
   await requirePermission(PERMISSIONS.ordersManage);
   const params = await searchParams;
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
   const q = typeof params.q === "string" ? params.q.trim() : "";
@@ -47,15 +47,15 @@ export default async function AdminOrdersPage({
   const values: (string | number)[] = [];
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    where.push("(o.order_number LIKE ? ESCAPE '\\' OR o.customer_email LIKE ? ESCAPE '\\' OR o.customer_name LIKE ? ESCAPE '\\')");
+    where.push("(o.order_number ILIKE ? ESCAPE '\\' OR o.customer_email ILIKE ? ESCAPE '\\' OR o.customer_name ILIKE ? ESCAPE '\\')");
     values.push(pattern, pattern, pattern);
   }
   if (payment) { where.push("o.payment_status = ?"); values.push(payment); }
   if (fulfillment) { where.push("o.fulfillment_status = ?"); values.push(fulfillment); }
-  if (from) { where.push("o.created_at >= ?"); values.push(`${from} 00:00:00`); }
-  if (to) { where.push("o.created_at < ?"); values.push(`${nextDayUtc(to)} 00:00:00`); }
+  if (from) { where.push("o.created_at >= ?"); values.push(`${from}T00:00:00Z`); }
+  if (to) { where.push("o.created_at < ?"); values.push(`${nextDayUtc(to)}T00:00:00Z`); }
 
-  const orders = queryAll<Order>(
+  const orders = await queryAll<Order>(
     `SELECT o.id, o.order_number, o.customer_name, o.customer_email, o.total_minor, o.currency,
             o.payment_status, o.fulfillment_status, o.payment_method, o.created_at
      FROM orders o WHERE ${where.join(" AND ")} ORDER BY o.created_at DESC, o.id DESC LIMIT 200`,

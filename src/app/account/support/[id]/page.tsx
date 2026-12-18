@@ -41,12 +41,12 @@ export default async function TicketPage({
   const user = await requireUser("/account/support");
   const ticketId = parsePositiveInt(id);
   if (!ticketId) notFound();
-  const ticket = queryOne<Ticket>(
+  const ticket = await queryOne<Ticket>(
     "SELECT id, ticket_number, subject, status, priority, created_at, updated_at FROM support_tickets WHERE id = ? AND user_id = ?",
     [ticketId, user.id],
   );
   if (!ticket) notFound();
-  const messages = queryAll<Message>(
+  const messages = await queryAll<Message>(
     "SELECT id, sender_name, sender_type, message, created_at FROM support_messages WHERE ticket_id = ? AND is_internal = 0 ORDER BY created_at, id",
     [ticket.id],
   );

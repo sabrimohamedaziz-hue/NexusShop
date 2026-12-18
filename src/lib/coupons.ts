@@ -35,31 +35,25 @@ export type CouponResult =
   | { ok: false; message: string };
 
 function nowIsAfter(value: string): boolean {
-  return Boolean(
-    queryOne<{ ok: number }>("SELECT datetime('now') >= datetime(?) AS ok", [
-      value,
-    ])?.ok,
-  );
+  const ms = Date.parse(value);
+  return !Number.isNaN(ms) && Date.now() >= ms;
 }
 
 function nowIsBefore(value: string): boolean {
-  return Boolean(
-    queryOne<{ ok: number }>("SELECT datetime('now') <= datetime(?) AS ok", [
-      value,
-    ])?.ok,
-  );
+  const ms = Date.parse(value);
+  return !Number.isNaN(ms) && Date.now() <= ms;
 }
 
-export function validateCoupon(
+export async function validateCoupon(
   code: string,
   items: CouponItem[],
   userId: number | null,
-): CouponResult {
+): Promise<CouponResult> {
   const normalized = code.trim();
   if (!normalized) return { ok: false, message: "Enter a coupon code." };
 
-  const coupon = queryOne<CouponRow>(
-    "SELECT * FROM coupons WHERE code = ? COLLATE NOCASE",
+  const coupon = await queryOne<CouponRow>(
+    "SELECT * FROM coupons WHERE LOWER(code) = LOWER(?)",
     [normalized],
   );
   if (!coupon || !coupon.is_active) {
@@ -75,7 +69,7 @@ export function validateCoupon(
     return { ok: false, message: "That coupon has reached its usage limit." };
   }
   if (userId !== null) {
-    const used = queryOne<{ count: number }>(
+    const used = await queryOne<{ count: number }>(
       `SELECT COUNT(*) AS count
        FROM coupon_redemptions cr
        JOIN orders o ON o.id = cr.order_id
@@ -91,9 +85,11 @@ export function validateCoupon(
   }
 
   const productIds = new Set(
-    queryAll<{ product_id: number }>(
-      "SELECT product_id FROM coupon_products WHERE coupon_id = ?",
-      [coupon.id],
+    (
+      await queryAll<{ product_id: number }>(
+        "SELECT product_id FROM coupon_products WHERE coupon_id = ?",
+        [coupon.id],
+      )
     ).map((row) => row.product_id),
   );
 
@@ -119,9 +115,9 @@ export function validateCoupon(
     return { ok: false, message: "That coupon does not apply to these items." };
   }
   if (cartSubtotal < coupon.min_order_minor) {
-    const currency = getSetting("currency", "TND");
-    const symbol = getSetting("currency_symbol", "DT");
-    const exponent = Number(getSetting("currency_exponent", "3"));
+    const currency = await getSetting("currency", "TND");
+    const symbol = await getSetting("currency_symbol", "DT");
+    const exponent = Number(await getSetting("currency_exponent", "3"));
     return {
       ok: false,
       message: `That coupon needs a minimum order of ${formatMoney(coupon.min_order_minor, currency, symbol, exponent)}.`,

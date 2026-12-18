@@ -14,7 +14,7 @@ export default async function SetupPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const existing = queryOne<{ count: number }>(
+  const existing = await queryOne<{ count: number }>(
     "SELECT COUNT(*) AS count FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.slug = 'super_admin'",
   );
   const alreadyDone = (existing?.count ?? 0) > 0;

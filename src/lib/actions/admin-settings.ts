@@ -22,7 +22,7 @@ function normalizeDateTimeLocal(value: string): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toISOString().slice(0, 19).replace("T", " ");
+  return date.toISOString();
 }
 
 export async function saveStorefrontSettingsAction(formData: FormData) {
@@ -112,8 +112,8 @@ export async function saveStorefrontSettingsAction(formData: FormData) {
     refund_content: formRawString(formData, "refundContent").slice(0, 30000),
   };
 
-  updateSettings(values, actor.id);
-  recordAudit({
+  await updateSettings(values, actor.id);
+  await recordAudit({
     actorId: actor.id,
     action: "settings.storefront.updated",
     entityType: "settings",
@@ -132,7 +132,7 @@ export async function savePromotionAction(formData: FormData) {
   const idRaw = formString(formData, "id");
   const id = idRaw && idRaw !== "0" ? parsePositiveInt(idRaw) : 0;
   if (id === null) redirect("/admin/settings?error=Promotion%20not%20found.");
-  if (id && !queryOne("SELECT id FROM promotions WHERE id = ?", [id])) {
+  if (id && !(await queryOne("SELECT id FROM promotions WHERE id = ?", [id]))) {
     redirect("/admin/settings?error=Promotion%20not%20found.");
   }
   const title = formString(formData, "title").slice(0, 160);
@@ -164,23 +164,24 @@ export async function savePromotionAction(formData: FormData) {
   const imageUrl = uploaded || validatedImageUrl;
   const meta = await getClientMeta();
 
-  transaction(() => {
+  await transaction(async () => {
     let promotionId = id;
     if (id) {
-      execute(
+      await execute(
         `UPDATE promotions SET eyebrow=?, title=?, subtitle=?, image_url=?, cta_label=?,
-         cta_href=?, starts_at=?, ends_at=?, is_active=?, sort_order=?, updated_at=datetime('now') WHERE id=?`,
+         cta_href=?, starts_at=?, ends_at=?, is_active=?, sort_order=?, updated_at=NOW() WHERE id=?`,
         [eyebrow, title, subtitle, imageUrl, ctaLabel, ctaHref, startsAt, endsAt, isActive, sortOrder, id],
       );
     } else {
-      const result = execute(
+      const result = await execute(
         `INSERT INTO promotions (eyebrow, title, subtitle, image_url, cta_label, cta_href, starts_at, ends_at, is_active, sort_order)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?)
+         RETURNING id`,
         [eyebrow, title, subtitle, imageUrl, ctaLabel, ctaHref, startsAt, endsAt, isActive, sortOrder],
       );
       promotionId = result.lastInsertRowid;
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: id ? "promotion.updated" : "promotion.created",
       entityType: "promotion",
@@ -200,12 +201,12 @@ export async function deletePromotionAction(formData: FormData) {
   const actor = await requirePermission(PERMISSIONS.settingsManage);
   const id = parsePositiveInt(formData.get("id"));
   if (!id) redirect("/admin/settings?error=Promotion%20not%20found.");
-  const promo = queryOne<{ title: string }>("SELECT title FROM promotions WHERE id = ?", [id]);
+  const promo = await queryOne<{ title: string }>("SELECT title FROM promotions WHERE id = ?", [id]);
   if (!promo) redirect("/admin/settings?error=Promotion%20not%20found.");
   const meta = await getClientMeta();
-  transaction(() => {
-    execute("DELETE FROM promotions WHERE id = ?", [id]);
-    recordAudit({
+  await transaction(async () => {
+    await execute("DELETE FROM promotions WHERE id = ?", [id]);
+    await recordAudit({
       actorId: actor.id,
       action: "promotion.deleted",
       entityType: "promotion",
@@ -229,8 +230,8 @@ export async function saveGlobalSettingsAction(formData: FormData) {
   const meta = await getClientMeta();
   const toggledProviders: { slug: string; enabled: boolean }[] = [];
 
-  transaction(() => {
-    updateSettings(
+  await transaction(async () => {
+    await updateSettings(
       {
         maintenance_mode: maintenance,
         maintenance_message: maintenanceMessage,
@@ -238,18 +239,18 @@ export async function saveGlobalSettingsAction(formData: FormData) {
       },
       actor.id,
     );
-    const providers = queryAll<{ slug: string; is_manual: number; credentials_configured: number; is_enabled: number }>(
+    const providers = await queryAll<{ slug: string; is_manual: number; credentials_configured: number; is_enabled: number }>(
       "SELECT slug, is_manual, credentials_configured, is_enabled FROM payment_providers",
     );
     for (const provider of providers) {
       const desired = formChecked(formData, `provider_${provider.slug}`) ? 1 : 0;
       if (desired && !provider.is_manual && !provider.credentials_configured) continue;
       if (desired !== provider.is_enabled) {
-        execute("UPDATE payment_providers SET is_enabled = ?, updated_at = datetime('now') WHERE slug = ?", [desired, provider.slug]);
+        await execute("UPDATE payment_providers SET is_enabled = ?, updated_at = NOW() WHERE slug = ?", [desired, provider.slug]);
         toggledProviders.push({ slug: provider.slug, enabled: desired === 1 });
       }
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "settings.global.updated",
       entityType: "settings",
@@ -274,8 +275,8 @@ export async function saveSecuritySettingsAction(formData: FormData) {
   const lockoutMinutes = Number.isFinite(minutesRaw) ? Math.max(1, Math.min(1440, Math.trunc(minutesRaw))) : 15;
   const emailVerification = formChecked(formData, "emailVerificationRequired") ? "true" : "false";
   const meta = await getClientMeta();
-  transaction(() => {
-    updateSettings(
+  await transaction(async () => {
+    await updateSettings(
       {
         session_hours: String(sessionHours),
         lockout_threshold: String(lockoutThreshold),
@@ -284,7 +285,7 @@ export async function saveSecuritySettingsAction(formData: FormData) {
       },
       actor.id,
     );
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "security.settings.updated",
       entityType: "settings",
@@ -302,14 +303,14 @@ export async function revokeSessionAction(formData: FormData) {
   const actor = await requireSuperAdmin();
   const sessionId = parsePositiveInt(formData.get("sessionId"));
   if (!sessionId) redirect("/superadmin/security?error=Session%20not%20found.");
-  const session = queryOne<{ user_id: number; email: string }>(
+  const session = await queryOne<{ user_id: number; email: string }>(
     "SELECT s.user_id, u.email FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?",
     [sessionId],
   );
   if (!session) redirect("/superadmin/security?error=Session%20not%20found.");
   const meta = await getClientMeta();
-  execute("UPDATE sessions SET revoked_at = datetime('now') WHERE id = ?", [sessionId]);
-  recordAudit({
+  await execute("UPDATE sessions SET revoked_at = NOW() WHERE id = ?", [sessionId]);
+  await recordAudit({
     actorId: actor.id,
     action: "security.session.revoked",
     entityType: "session",

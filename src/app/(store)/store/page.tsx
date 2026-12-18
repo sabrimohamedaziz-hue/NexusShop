@@ -18,7 +18,7 @@ export default async function StorePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
   const q = typeof params.q === "string" ? params.q.trim() : "";
@@ -31,7 +31,7 @@ export default async function StorePage({
   const values: (string | number)[] = [];
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    where.push("(p.name LIKE ? ESCAPE '\\' OR p.short_description LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\' OR COALESCE(p.platform, '') LIKE ? ESCAPE '\\' OR COALESCE(c.name, '') LIKE ? ESCAPE '\\')");
+    where.push("(p.name ILIKE ? ESCAPE '\\' OR p.short_description ILIKE ? ESCAPE '\\' OR p.description ILIKE ? ESCAPE '\\' OR COALESCE(p.platform, '') ILIKE ? ESCAPE '\\' OR COALESCE(c.name, '') ILIKE ? ESCAPE '\\')");
     values.push(pattern, pattern, pattern, pattern, pattern);
   }
   if (category) {
@@ -47,24 +47,29 @@ export default async function StorePage({
           ? "p.created_at DESC, p.id DESC"
           : "p.is_featured DESC, p.created_at DESC, p.id DESC";
 
-  const total = queryOne<{ count: number }>(
-    `SELECT COUNT(*) AS count FROM products p LEFT JOIN categories c ON c.id = p.category_id
-     WHERE ${where.join(" AND ")}`,
-    values,
-  )?.count ?? 0;
+  const total =
+    (
+      await queryOne<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM products p LEFT JOIN categories c ON c.id = p.category_id
+         WHERE ${where.join(" AND ")}`,
+        values,
+      )
+    )?.count ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const page = Math.min(requestedPage, pages);
-  const products = queryAll<ProductRow>(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-     FROM products p LEFT JOIN categories c ON c.id = p.category_id
-     WHERE ${where.join(" AND ")}
-     ORDER BY ${orderBy}
-     LIMIT ? OFFSET ?`,
-    [...values, PAGE_SIZE, (page - 1) * PAGE_SIZE],
-  );
-  const categories = queryAll<CategoryRow>(
-    "SELECT * FROM categories WHERE is_active = 1 ORDER BY sort_order, name",
-  );
+  const [products, categories] = await Promise.all([
+    queryAll<ProductRow>(
+      `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+       FROM products p LEFT JOIN categories c ON c.id = p.category_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY ${orderBy}
+       LIMIT ? OFFSET ?`,
+      [...values, PAGE_SIZE, (page - 1) * PAGE_SIZE],
+    ),
+    queryAll<CategoryRow>(
+      "SELECT * FROM categories WHERE is_active = 1 ORDER BY sort_order, name",
+    ),
+  ]);
   const linkFor = (nextPage: number) => {
     const sp = new URLSearchParams();
     if (q) sp.set("q", q);

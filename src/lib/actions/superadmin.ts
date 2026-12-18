@@ -41,25 +41,30 @@ export async function createAdministratorAction(formData: FormData) {
     redirect(`/superadmin/administrators?error=${encodeURIComponent(message)}`);
   }
   if (roleIds.length === 0) redirect("/superadmin/administrators?error=Choose%20at%20least%20one%20role.");
-  const validRoles = roleIds.filter((roleId) => queryOne("SELECT id FROM roles WHERE id = ?", [roleId]));
+  const validRoles: number[] = [];
+  for (const roleId of roleIds) {
+    if (await queryOne("SELECT id FROM roles WHERE id = ?", [roleId])) {
+      validRoles.push(roleId);
+    }
+  }
   if (validRoles.length !== roleIds.length) redirect("/superadmin/administrators?error=One%20of%20the%20roles%20is%20invalid.");
   const meta = await getClientMeta();
   let newId = 0;
   let duplicate = false;
-  transaction(() => {
-    if (queryOne("SELECT id FROM users WHERE email = ?", [email])) {
+  await transaction(async () => {
+    if (await queryOne("SELECT id FROM users WHERE LOWER(email) = ?", [email])) {
       duplicate = true;
       return;
     }
-    const result = execute(
-      "INSERT INTO users (email, password_hash, name, email_verified) VALUES (?, ?, ?, 1)",
+    const result = await execute(
+      "INSERT INTO users (email, password_hash, name, email_verified) VALUES (?, ?, ?, 1) RETURNING id",
       [email, hashPassword(password), name],
     );
     newId = result.lastInsertRowid;
     for (const roleId of validRoles) {
-      execute("INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES (?, ?, ?)", [newId, roleId, actor.id]);
+      await execute("INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES (?, ?, ?)", [newId, roleId, actor.id]);
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "admin.created",
       entityType: "user",
@@ -96,29 +101,34 @@ export async function updateAdministratorAction(formData: FormData) {
   if (roleIds.length === 0) {
     redirect("/superadmin/administrators?error=Administrators%20need%20at%20least%20one%20role.");
   }
-  const validRoleIds = roleIds.filter((roleId) => queryOne("SELECT id FROM roles WHERE id = ?", [roleId]));
+  const validRoleIds: number[] = [];
+  for (const roleId of roleIds) {
+    if (await queryOne("SELECT id FROM roles WHERE id = ?", [roleId])) {
+      validRoleIds.push(roleId);
+    }
+  }
   if (validRoleIds.length !== roleIds.length) {
     redirect("/superadmin/administrators?error=One%20of%20the%20roles%20is%20invalid.");
   }
   if (userId === actor.id) {
-    const superRole = queryOne<{ id: number }>("SELECT id FROM roles WHERE slug = 'super_admin'");
+    const superRole = await queryOne<{ id: number }>("SELECT id FROM roles WHERE slug = 'super_admin'");
     if (!superRole || !validRoleIds.includes(superRole.id)) {
       redirect("/superadmin/administrators?error=You%20cannot%20remove%20your%20own%20Super%20Admin%20role.");
     }
   }
-  const target = queryOne<{ email: string }>("SELECT email FROM users WHERE id = ?", [userId]);
+  const target = await queryOne<{ email: string }>("SELECT email FROM users WHERE id = ?", [userId]);
   if (!target) redirect("/superadmin/administrators?error=Administrator%20not%20found.");
   const meta = await getClientMeta();
-  transaction(() => {
-    execute("UPDATE users SET name = ?, account_status = ?, updated_at = datetime('now') WHERE id = ?", [name, status, userId]);
-    execute("DELETE FROM user_roles WHERE user_id = ?", [userId]);
+  await transaction(async () => {
+    await execute("UPDATE users SET name = ?, account_status = ?, updated_at = NOW() WHERE id = ?", [name, status, userId]);
+    await execute("DELETE FROM user_roles WHERE user_id = ?", [userId]);
     for (const roleId of validRoleIds) {
-      execute("INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES (?, ?, ?)", [userId, roleId, actor.id]);
+      await execute("INSERT INTO user_roles (user_id, role_id, assigned_by) VALUES (?, ?, ?)", [userId, roleId, actor.id]);
     }
     if (status === "suspended") {
-      execute("UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL", [userId]);
+      await execute("UPDATE sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL", [userId]);
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "admin.updated",
       entityType: "user",
@@ -136,7 +146,7 @@ export async function resetAdminAccessAction(formData: FormData) {
   const actor = await requireSuperAdmin();
   const userId = parsePositiveInt(formData.get("userId"));
   if (!userId) redirect("/superadmin/administrators?error=Administrator%20not%20found.");
-  const target = queryOne<{ email: string; name: string }>(
+  const target = await queryOne<{ email: string; name: string }>(
     `SELECT u.email, u.name FROM users u
      WHERE u.id = ? AND EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)`,
     [userId],
@@ -144,17 +154,17 @@ export async function resetAdminAccessAction(formData: FormData) {
   if (!target) redirect("/superadmin/administrators?error=Administrator%20not%20found.");
   const meta = await getClientMeta();
   const token = randomToken(32);
-  transaction(() => {
-    execute("UPDATE sessions SET revoked_at = datetime('now') WHERE user_id = ? AND revoked_at IS NULL", [userId]);
-    execute(
-      "UPDATE password_reset_tokens SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL",
+  await transaction(async () => {
+    await execute("UPDATE sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL", [userId]);
+    await execute(
+      "UPDATE password_reset_tokens SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL",
       [userId],
     );
-    execute(
-      "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (?, ?, datetime('now', '+1 hour'))",
+    await execute(
+      "INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (?, ?, NOW() + INTERVAL '1 hour')",
       [userId, hashToken(token)],
     );
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "admin.access_reset",
       entityType: "user",
@@ -165,7 +175,7 @@ export async function resetAdminAccessAction(formData: FormData) {
     });
   });
   const link = `/reset-password?token=${token}`;
-  queueEmail({
+  await queueEmail({
     to: target.email,
     subject: "NEXUS SHOP administrator access reset",
     body: `A Super Admin generated a one-time password reset for your account.\n\n${appUrl(link)}\n\nThis link expires in one hour.`,
@@ -184,12 +194,12 @@ export async function createRoleAction(formData: FormData) {
   if (slug === "super_admin" || slug === "super-admin") {
     redirect("/superadmin/roles?error=That%20role%20slug%20is%20reserved.");
   }
-  if (queryOne("SELECT id FROM roles WHERE slug = ?", [slug])) {
+  if (await queryOne("SELECT id FROM roles WHERE slug = ?", [slug])) {
     redirect("/superadmin/roles?error=That%20role%20slug%20already%20exists.");
   }
   const meta = await getClientMeta();
-  const result = execute("INSERT INTO roles (name, slug, description, is_system) VALUES (?, ?, ?, 0)", [name, slug, description]);
-  recordAudit({
+  const result = await execute("INSERT INTO roles (name, slug, description, is_system) VALUES (?, ?, ?, 0) RETURNING id", [name, slug, description]);
+  await recordAudit({
     actorId: actor.id,
     action: "role.created",
     entityType: "role",
@@ -206,7 +216,7 @@ export async function updateRolePermissionsAction(formData: FormData) {
   const actor = await requireSuperAdmin();
   const roleId = parsePositiveInt(formData.get("roleId"));
   if (!roleId) redirect("/superadmin/roles?error=Role%20not%20found.");
-  const role = queryOne<{ slug: string; name: string }>("SELECT slug, name FROM roles WHERE id = ?", [roleId]);
+  const role = await queryOne<{ slug: string; name: string }>("SELECT slug, name FROM roles WHERE id = ?", [roleId]);
   if (!role) redirect("/superadmin/roles?error=Role%20not%20found.");
   if (role.slug === "super_admin") {
     redirect("/superadmin/roles?error=The%20Super%20Admin%20role%20always%20has%20every%20permission.");
@@ -214,19 +224,22 @@ export async function updateRolePermissionsAction(formData: FormData) {
   const permissionIds = [
     ...new Set(formData.getAll("permissionIds").map(parsePositiveInt).filter((value): value is number => value !== null)),
   ];
-  const validPermissionIds = permissionIds.filter((permissionId) =>
-    queryOne("SELECT id FROM permissions WHERE id = ?", [permissionId]),
-  );
+  const validPermissionIds: number[] = [];
+  for (const permissionId of permissionIds) {
+    if (await queryOne("SELECT id FROM permissions WHERE id = ?", [permissionId])) {
+      validPermissionIds.push(permissionId);
+    }
+  }
   if (validPermissionIds.length !== permissionIds.length) {
     redirect("/superadmin/roles?error=One%20of%20the%20permissions%20is%20invalid.");
   }
   const meta = await getClientMeta();
-  transaction(() => {
-    execute("DELETE FROM role_permissions WHERE role_id = ?", [roleId]);
+  await transaction(async () => {
+    await execute("DELETE FROM role_permissions WHERE role_id = ?", [roleId]);
     for (const permissionId of validPermissionIds) {
-      execute("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)", [roleId, permissionId]);
+      await execute("INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)", [roleId, permissionId]);
     }
-    recordAudit({
+    await recordAudit({
       actorId: actor.id,
       action: "role.permissions.updated",
       entityType: "role",

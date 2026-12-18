@@ -24,7 +24,7 @@ export default async function CartPage({
 }) {
   const params = await searchParams;
   const { items, subtotal, couponCode } = await getCartSummary();
-  const settings = getSettings();
+  const settings = await getSettings();
   const user = await getCurrentUser();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
@@ -32,7 +32,7 @@ export default async function CartPage({
 
   const couponResult =
     couponCode && items.length
-      ? validateCoupon(couponCode, items.map((item) => ({
+      ? await validateCoupon(couponCode, items.map((item) => ({
           product_id: item.product_id,
           price_minor: item.price_minor,
           quantity: item.quantity,

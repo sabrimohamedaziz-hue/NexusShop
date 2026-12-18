@@ -16,8 +16,10 @@ export default async function NewProductPage({
 }) {
   await requirePermission(PERMISSIONS.productsManage);
   const params = await searchParams;
-  const settings = getSettings();
-  const categories = queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name");
+  const [settings, categories] = await Promise.all([
+    getSettings(),
+    queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name"),
+  ]);
   return (
     <>
       <div className="page-head">

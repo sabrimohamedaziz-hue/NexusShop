@@ -10,27 +10,42 @@ export const metadata = { title: "Financial Overview" };
 
 export default async function FinancialPage() {
   await requireSuperAdmin();
-  const settings = getSettings();
+  const [
+    settings,
+    paid,
+    refunded,
+    pending,
+    discountsRow,
+    taxRow,
+    enabledProvidersRow,
+    monthlyDesc,
+    paymentStatus,
+    recent,
+  ] = await Promise.all([
+    getSettings(),
+    queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(total_minor),0) AS total, COUNT(*) AS count FROM orders WHERE payment_status='paid'"),
+    queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(total_minor),0) AS total, COUNT(*) AS count FROM orders WHERE payment_status='refunded'"),
+    queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(amount_minor),0) AS total, COUNT(*) AS count FROM payments WHERE status IN ('pending','verification')"),
+    queryOne<{ total: number }>("SELECT COALESCE(SUM(discount_minor),0) AS total FROM orders WHERE payment_status='paid'"),
+    queryOne<{ total: number }>("SELECT COALESCE(SUM(tax_minor),0) AS total FROM orders WHERE payment_status='paid'"),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM payment_providers WHERE is_enabled=1"),
+    queryAll<{ month: string; total: number }>(
+      "SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, SUM(total_minor) AS total FROM orders WHERE payment_status='paid' GROUP BY month ORDER BY month DESC LIMIT 12",
+    ),
+    queryAll<{ label: string; value: number }>("SELECT status AS label, COUNT(*) AS value FROM payments GROUP BY status ORDER BY value DESC"),
+    queryAll<{ id: number; order_number: string; customer_name: string; total_minor: number; currency: string; payment_status: string; created_at: string }>(
+      "SELECT id, order_number, customer_name, total_minor, currency, payment_status, created_at FROM orders ORDER BY total_minor DESC, created_at DESC LIMIT 10",
+    ),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
   const money = (minor: number) => formatMoney(minor, settings.currency, symbol, exponent);
-
-  const paid = queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(total_minor),0) AS total, COUNT(*) AS count FROM orders WHERE payment_status='paid'");
-  const refunded = queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(total_minor),0) AS total, COUNT(*) AS count FROM orders WHERE payment_status='refunded'");
-  const pending = queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(amount_minor),0) AS total, COUNT(*) AS count FROM payments WHERE status IN ('pending','verification')");
-  const discounts = queryOne<{ total: number }>("SELECT COALESCE(SUM(discount_minor),0) AS total FROM orders WHERE payment_status='paid'")?.total ?? 0;
-  const tax = queryOne<{ total: number }>("SELECT COALESCE(SUM(tax_minor),0) AS total FROM orders WHERE payment_status='paid'")?.total ?? 0;
-  const enabledProviders = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM payment_providers WHERE is_enabled=1")?.count ?? 0;
+  const discounts = discountsRow?.total ?? 0;
+  const tax = taxRow?.total ?? 0;
+  const enabledProviders = enabledProvidersRow?.count ?? 0;
   const average = paid?.count ? Math.round((paid.total ?? 0) / paid.count) : 0;
   const net = (paid?.total ?? 0) - (refunded?.total ?? 0);
-
-  const monthly = queryAll<{ month: string; total: number }>(
-    "SELECT strftime('%Y-%m', created_at) AS month, SUM(total_minor) AS total FROM orders WHERE payment_status='paid' GROUP BY month ORDER BY month DESC LIMIT 12",
-  ).reverse();
-  const paymentStatus = queryAll<{ label: string; value: number }>("SELECT status AS label, COUNT(*) AS value FROM payments GROUP BY status ORDER BY value DESC");
-  const recent = queryAll<{ id: number; order_number: string; customer_name: string; total_minor: number; currency: string; payment_status: string; created_at: string }>(
-    "SELECT id, order_number, customer_name, total_minor, currency, payment_status, created_at FROM orders ORDER BY total_minor DESC, created_at DESC LIMIT 10",
-  );
+  const monthly = monthlyDesc.reverse();
 
   return (
     <>

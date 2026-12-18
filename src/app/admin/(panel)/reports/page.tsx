@@ -27,7 +27,7 @@ export default async function ReportsPage({
 }) {
   await requirePermission(PERMISSIONS.reportsView);
   const params = await searchParams;
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
   const money = (minor: number) => formatMoney(minor, settings.currency, symbol, exponent);
@@ -41,56 +41,59 @@ export default async function ReportsPage({
   const dateParams: string[] = [];
   if (from) {
     dateClauses.push("o.created_at >= ?");
-    dateParams.push(`${from} 00:00:00`);
+    dateParams.push(`${from}T00:00:00Z`);
   }
   if (to) {
     dateClauses.push("o.created_at < ?");
-    dateParams.push(`${nextDayUtc(to)} 00:00:00`);
+    dateParams.push(`${nextDayUtc(to)}T00:00:00Z`);
   }
   const range = dateClauses.length ? dateClauses.join(" AND ") : "1=1";
   const rangeO2 = range.replaceAll("o.", "o2.");
 
-  const totals = queryOne<{ revenue: number; orders: number; discounts: number; tax: number; units: number }>(
-    `SELECT COALESCE(SUM(o.total_minor),0) AS revenue, COUNT(*) AS orders,
-            COALESCE(SUM(o.discount_minor),0) AS discounts, COALESCE(SUM(o.tax_minor),0) AS tax,
-            COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o2 ON o2.id = oi.order_id WHERE o2.payment_status='paid' AND ${rangeO2}),0) AS units
-     FROM orders o WHERE o.payment_status = 'paid' AND ${range}`,
-    [...dateParams, ...dateParams],
-  );
-  const refunds = queryOne<{ total: number; count: number }>(
-    `SELECT COALESCE(SUM(o.total_minor),0) AS total, COUNT(*) AS count FROM orders o WHERE o.payment_status = 'refunded' AND ${range}`,
-    dateParams,
-  );
-  const monthly = queryAll<{ month: string; total: number }>(
-    `SELECT strftime('%Y-%m', o.created_at) AS month, SUM(o.total_minor) AS total
-     FROM orders o WHERE o.payment_status = 'paid' AND ${range}
-     GROUP BY month ORDER BY month DESC LIMIT 12`,
-    dateParams,
-  ).reverse();
-  const byCategory = queryAll<{ label: string; value: number }>(
-    `SELECT COALESCE(c.name, 'Uncategorized') AS label, SUM(oi.line_total_minor) AS value
-     FROM order_items oi JOIN orders o ON o.id = oi.order_id
-     LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN categories c ON c.id = p.category_id
-     WHERE o.payment_status = 'paid' AND ${range}
-     GROUP BY label ORDER BY value DESC`,
-    dateParams,
-  );
-  const topProducts = queryAll<{ label: string; value: number }>(
-    `SELECT oi.product_name AS label, SUM(oi.line_total_minor) AS value
-     FROM order_items oi JOIN orders o ON o.id = oi.order_id
-     WHERE o.payment_status = 'paid' AND ${range}
-     GROUP BY oi.product_name ORDER BY value DESC LIMIT 8`,
-    dateParams,
-  );
-  const paymentDistribution = queryAll<{ label: string; value: number }>(
-    `SELECT o.payment_status AS label, COUNT(*) AS value FROM orders o WHERE ${range} GROUP BY o.payment_status`,
-    dateParams,
-  );
-  const paidOrders = queryAll<{ id: number; order_number: string; customer_name: string; total_minor: number; currency: string; created_at: string }>(
-    `SELECT o.id, o.order_number, o.customer_name, o.total_minor, o.currency, o.created_at FROM orders o
-     WHERE o.payment_status = 'paid' AND ${range} ORDER BY o.created_at DESC, o.id DESC LIMIT 12`,
-    dateParams,
-  );
+  const [totals, refunds, monthlyDesc, byCategory, topProducts, paymentDistribution, paidOrders] = await Promise.all([
+    queryOne<{ revenue: number; orders: number; discounts: number; tax: number; units: number }>(
+      `SELECT COALESCE(SUM(o.total_minor),0) AS revenue, COUNT(*) AS orders,
+              COALESCE(SUM(o.discount_minor),0) AS discounts, COALESCE(SUM(o.tax_minor),0) AS tax,
+              COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o2 ON o2.id = oi.order_id WHERE o2.payment_status='paid' AND ${rangeO2}),0) AS units
+       FROM orders o WHERE o.payment_status = 'paid' AND ${range}`,
+      [...dateParams, ...dateParams],
+    ),
+    queryOne<{ total: number; count: number }>(
+      `SELECT COALESCE(SUM(o.total_minor),0) AS total, COUNT(*) AS count FROM orders o WHERE o.payment_status = 'refunded' AND ${range}`,
+      dateParams,
+    ),
+    queryAll<{ month: string; total: number }>(
+      `SELECT TO_CHAR(o.created_at AT TIME ZONE 'UTC', 'YYYY-MM') AS month, SUM(o.total_minor) AS total
+       FROM orders o WHERE o.payment_status = 'paid' AND ${range}
+       GROUP BY month ORDER BY month DESC LIMIT 12`,
+      dateParams,
+    ),
+    queryAll<{ label: string; value: number }>(
+      `SELECT COALESCE(c.name, 'Uncategorized') AS label, SUM(oi.line_total_minor) AS value
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN categories c ON c.id = p.category_id
+       WHERE o.payment_status = 'paid' AND ${range}
+       GROUP BY label ORDER BY value DESC`,
+      dateParams,
+    ),
+    queryAll<{ label: string; value: number }>(
+      `SELECT oi.product_name AS label, SUM(oi.line_total_minor) AS value
+       FROM order_items oi JOIN orders o ON o.id = oi.order_id
+       WHERE o.payment_status = 'paid' AND ${range}
+       GROUP BY oi.product_name ORDER BY value DESC LIMIT 8`,
+      dateParams,
+    ),
+    queryAll<{ label: string; value: number }>(
+      `SELECT o.payment_status AS label, COUNT(*) AS value FROM orders o WHERE ${range} GROUP BY o.payment_status`,
+      dateParams,
+    ),
+    queryAll<{ id: number; order_number: string; customer_name: string; total_minor: number; currency: string; created_at: string }>(
+      `SELECT o.id, o.order_number, o.customer_name, o.total_minor, o.currency, o.created_at FROM orders o
+       WHERE o.payment_status = 'paid' AND ${range} ORDER BY o.created_at DESC, o.id DESC LIMIT 12`,
+      dateParams,
+    ),
+  ]);
+  const monthly = monthlyDesc.reverse();
   const averageOrder = totals?.orders ? Math.round(totals.revenue / totals.orders) : 0;
   const csvParams = new URLSearchParams();
   if (from) csvParams.set("from", from);

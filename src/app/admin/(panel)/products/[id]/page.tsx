@@ -25,21 +25,23 @@ export default async function EditProductPage({
   const query = await searchParams;
   const productId = parsePositiveInt(id);
   if (!productId) notFound();
-  const product = queryOne<ProductRow>(
+  const product = await queryOne<ProductRow>(
     `SELECT p.*, c.name AS category_name, c.slug AS category_slug
      FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ?`,
     [productId],
   );
   if (!product) notFound();
-  const settings = getSettings();
-  const categories = queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name");
-  const stock = queryOne<{ available: number; assigned: number }>(
-    `SELECT
-       SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS available,
-       SUM(CASE WHEN status = 'assigned' THEN 1 ELSE 0 END) AS assigned
-     FROM digital_stock WHERE product_id = ?`,
-    [product.id],
-  );
+  const [settings, categories, stock] = await Promise.all([
+    getSettings(),
+    queryAll<CategoryRow>("SELECT * FROM categories ORDER BY sort_order, name"),
+    queryOne<{ available: number; assigned: number }>(
+      `SELECT
+         SUM(CASE WHEN status = 'available' THEN 1 ELSE 0 END) AS available,
+         SUM(CASE WHEN status = 'assigned' THEN 1 ELSE 0 END) AS assigned
+       FROM digital_stock WHERE product_id = ?`,
+      [product.id],
+    ),
+  ]);
 
   return (
     <>

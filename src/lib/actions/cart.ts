@@ -17,7 +17,7 @@ async function addItemToCart(formData: FormData): Promise<{ ok: boolean; error?:
   const requestedQuantity = Number.isFinite(rawQty) ? rawQty : 1;
   const quantity = Math.max(1, Math.min(10, Math.trunc(requestedQuantity)));
 
-  const product = queryOne<{ id: number; name: string }>(
+  const product = await queryOne<{ id: number; name: string }>(
     `SELECT id, name FROM products
      WHERE id = ? AND is_archived = 0 AND availability IN ('in_stock', 'preorder')`,
     [productId],
@@ -27,14 +27,14 @@ async function addItemToCart(formData: FormData): Promise<{ ok: boolean; error?:
   }
 
   const cart = await getOrCreateCart();
-  execute(
+  await execute(
     `INSERT INTO cart_items (cart_id, product_id, quantity)
      VALUES (?, ?, ?)
-     ON CONFLICT(cart_id, product_id) DO UPDATE SET
-       quantity = MIN(10, cart_items.quantity + excluded.quantity)`,
+     ON CONFLICT (cart_id, product_id) DO UPDATE SET
+       quantity = LEAST(10, cart_items.quantity + excluded.quantity)`,
     [cart.id, productId, quantity],
   );
-  execute("UPDATE carts SET updated_at = datetime('now') WHERE id = ?", [cart.id]);
+  await execute("UPDATE carts SET updated_at = NOW() WHERE id = ?", [cart.id]);
   revalidatePath("/cart");
   revalidatePath("/");
   return { ok: true };
@@ -62,8 +62,8 @@ export async function removeCartItemReturnAction(
   const validId = parsePositiveInt(itemId);
   const cart = await findCart();
   if (validId && cart) {
-    execute("DELETE FROM cart_items WHERE id = ? AND cart_id = ?", [validId, cart.id]);
-    execute("UPDATE carts SET updated_at = datetime('now') WHERE id = ?", [cart.id]);
+    await execute("DELETE FROM cart_items WHERE id = ? AND cart_id = ?", [validId, cart.id]);
+    await execute("UPDATE carts SET updated_at = NOW() WHERE id = ?", [cart.id]);
     revalidatePath("/cart");
     revalidatePath("/");
   }
@@ -79,17 +79,17 @@ export async function updateCartItemAction(formData: FormData) {
   const cart = await findCart();
   if (!cart) redirect("/cart");
   if (quantity <= 0) {
-    execute("DELETE FROM cart_items WHERE id = ? AND cart_id = ?", [
+    await execute("DELETE FROM cart_items WHERE id = ? AND cart_id = ?", [
       itemId,
       cart.id,
     ]);
   } else {
-    execute(
+    await execute(
       "UPDATE cart_items SET quantity = ? WHERE id = ? AND cart_id = ?",
       [Math.min(10, quantity), itemId, cart.id],
     );
   }
-  execute("UPDATE carts SET updated_at = datetime('now') WHERE id = ?", [cart.id]);
+  await execute("UPDATE carts SET updated_at = NOW() WHERE id = ?", [cart.id]);
   revalidatePath("/cart");
   redirect("/cart");
 }
@@ -98,11 +98,11 @@ export async function removeCartItemAction(formData: FormData) {
   const itemId = parsePositiveInt(formData.get("itemId"));
   const cart = await findCart();
   if (!itemId || !cart) redirect("/cart");
-  execute("DELETE FROM cart_items WHERE id = ? AND cart_id = ?", [
+  await execute("DELETE FROM cart_items WHERE id = ? AND cart_id = ?", [
     itemId,
     cart.id,
   ]);
-  execute("UPDATE carts SET updated_at = datetime('now') WHERE id = ?", [cart.id]);
+  await execute("UPDATE carts SET updated_at = NOW() WHERE id = ?", [cart.id]);
   revalidatePath("/cart");
   redirect("/cart");
 }
@@ -112,7 +112,7 @@ export async function applyCouponAction(formData: FormData) {
   const cart = await findCart();
   if (!cart) redirect("/cart?error=Your%20cart%20is%20empty.");
 
-  const items = queryAll<{
+  const items = await queryAll<{
     product_id: number;
     price_minor: number;
     quantity: number;
@@ -128,11 +128,11 @@ export async function applyCouponAction(formData: FormData) {
   if (items.length === 0) redirect("/cart?error=Your%20cart%20is%20empty.");
 
   const user = await getCurrentUser();
-  const result = validateCoupon(code, items, user?.id ?? null);
+  const result = await validateCoupon(code, items, user?.id ?? null);
   if (!result.ok) {
     redirect(`/cart?error=${encodeURIComponent(result.message)}`);
   }
-  execute("UPDATE carts SET coupon_code = ?, updated_at = datetime('now') WHERE id = ?", [
+  await execute("UPDATE carts SET coupon_code = ?, updated_at = NOW() WHERE id = ?", [
     result.coupon.code,
     cart.id,
   ]);
@@ -143,7 +143,7 @@ export async function applyCouponAction(formData: FormData) {
 export async function removeCouponAction() {
   const cart = await findCart();
   if (cart) {
-    execute("UPDATE carts SET coupon_code = NULL WHERE id = ?", [cart.id]);
+    await execute("UPDATE carts SET coupon_code = NULL WHERE id = ?", [cart.id]);
   }
   revalidatePath("/cart");
   redirect("/cart");

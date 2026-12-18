@@ -19,7 +19,7 @@ export default async function AdminProductsPage({
 }) {
   await requirePermission(PERMISSIONS.productsManage);
   const params = await searchParams;
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
   const q = typeof params.q === "string" ? params.q.trim() : "";
@@ -28,19 +28,22 @@ export default async function AdminProductsPage({
   const values: (string | number)[] = [];
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    where.push("(p.name LIKE ? ESCAPE '\\' OR p.slug LIKE ? ESCAPE '\\')");
+    where.push("(p.name ILIKE ? ESCAPE '\\' OR p.slug ILIKE ? ESCAPE '\\')");
     values.push(pattern, pattern);
   }
   if (status === "active") where.push("p.is_archived = 0");
   if (status === "archived") where.push("p.is_archived = 1");
-  const products = queryAll<ProductRow & { digital_stock_available: number }>(
-    `SELECT p.*, c.name AS category_name, c.slug AS category_slug,
-            (SELECT COUNT(*) FROM digital_stock ds WHERE ds.product_id = p.id AND ds.status = 'available') AS digital_stock_available
-     FROM products p LEFT JOIN categories c ON c.id = p.category_id
-     WHERE ${where.join(" AND ")} ORDER BY p.updated_at DESC, p.id DESC LIMIT 100`,
-    values,
-  );
-  const total = queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM products p WHERE ${where.join(" AND ")}`, values)?.count ?? 0;
+  const [products, totalRow] = await Promise.all([
+    queryAll<ProductRow & { digital_stock_available: number }>(
+      `SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+              (SELECT COUNT(*) FROM digital_stock ds WHERE ds.product_id = p.id AND ds.status = 'available') AS digital_stock_available
+       FROM products p LEFT JOIN categories c ON c.id = p.category_id
+       WHERE ${where.join(" AND ")} ORDER BY p.updated_at DESC, p.id DESC LIMIT 100`,
+      values,
+    ),
+    queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM products p WHERE ${where.join(" AND ")}`, values),
+  ]);
+  const total = totalRow?.count ?? 0;
 
   return (
     <>

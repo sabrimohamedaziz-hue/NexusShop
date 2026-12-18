@@ -29,24 +29,28 @@ export async function findCart(): Promise<CartRow | undefined> {
 export async function getOrCreateCart(): Promise<CartRow> {
   const user = await getCurrentUser();
   if (user) {
-    const existing = queryOne<CartRow>("SELECT * FROM carts WHERE user_id = ?", [
+    const existing = await queryOne<CartRow>("SELECT * FROM carts WHERE user_id = ?", [
       user.id,
     ]);
     if (existing) return existing;
-    const result = execute("INSERT INTO carts (user_id) VALUES (?)", [user.id]);
+    const result = await execute("INSERT INTO carts (user_id) VALUES (?) RETURNING id", [
+      user.id,
+    ]);
     return { id: result.lastInsertRowid, user_id: user.id, token: null, coupon_code: null };
   }
 
   const cookieStore = await cookies();
   const token = cookieStore.get(CART_COOKIE)?.value;
   if (token) {
-    const existing = queryOne<CartRow>("SELECT * FROM carts WHERE token = ?", [
+    const existing = await queryOne<CartRow>("SELECT * FROM carts WHERE token = ?", [
       token,
     ]);
     if (existing) return existing;
   }
   const newToken = randomToken(24);
-  const result = execute("INSERT INTO carts (token) VALUES (?)", [newToken]);
+  const result = await execute("INSERT INTO carts (token) VALUES (?) RETURNING id", [
+    newToken,
+  ]);
   cookieStore.set(CART_COOKIE, newToken, {
     httpOnly: true,
     sameSite: "lax",
@@ -66,21 +70,21 @@ export async function mergeGuestCart(userId: number) {
   const cookieStore = await cookies();
   const token = cookieStore.get(CART_COOKIE)?.value;
   if (!token) return;
-  const guest = queryOne<CartRow>("SELECT * FROM carts WHERE token = ?", [token]);
+  const guest = await queryOne<CartRow>("SELECT * FROM carts WHERE token = ?", [token]);
   if (!guest) {
     cookieStore.delete(CART_COOKIE);
     return;
   }
 
-  transaction(() => {
-    let userCart = queryOne<CartRow>("SELECT * FROM carts WHERE user_id = ?", [
+  await transaction(async () => {
+    let userCart = await queryOne<CartRow>("SELECT * FROM carts WHERE user_id = ?", [
       userId,
     ]);
     if (!userCart) {
-      const created = execute("INSERT INTO carts (user_id, coupon_code) VALUES (?, ?)", [
-        userId,
-        guest.coupon_code,
-      ]);
+      const created = await execute(
+        "INSERT INTO carts (user_id, coupon_code) VALUES (?, ?) RETURNING id",
+        [userId, guest.coupon_code],
+      );
       userCart = {
         id: created.lastInsertRowid,
         user_id: userId,
@@ -88,24 +92,24 @@ export async function mergeGuestCart(userId: number) {
         coupon_code: guest.coupon_code,
       };
     } else if (!userCart.coupon_code && guest.coupon_code) {
-      execute("UPDATE carts SET coupon_code = ?, updated_at = datetime('now') WHERE id = ?", [
+      await execute("UPDATE carts SET coupon_code = ?, updated_at = NOW() WHERE id = ?", [
         guest.coupon_code,
         userCart.id,
       ]);
     }
-    const items = queryAll<{ product_id: number; quantity: number }>(
+    const items = await queryAll<{ product_id: number; quantity: number }>(
       "SELECT product_id, quantity FROM cart_items WHERE cart_id = ?",
       [guest.id],
     );
     for (const item of items) {
-      execute(
+      await execute(
         `INSERT INTO cart_items (cart_id, product_id, quantity) VALUES (?, ?, ?)
-         ON CONFLICT(cart_id, product_id) DO UPDATE SET
-           quantity = MIN(10, cart_items.quantity + excluded.quantity)`,
+         ON CONFLICT (cart_id, product_id) DO UPDATE SET
+           quantity = LEAST(10, cart_items.quantity + excluded.quantity)`,
         [userCart.id, item.product_id, item.quantity],
       );
     }
-    execute("DELETE FROM carts WHERE id = ?", [guest.id]);
+    await execute("DELETE FROM carts WHERE id = ?", [guest.id]);
   });
   cookieStore.delete(CART_COOKIE);
 }
@@ -157,7 +161,7 @@ export type CartSnapshot = {
 
 export async function getCartSnapshot(): Promise<CartSnapshot> {
   const { items, subtotal, count } = await getCartSummary();
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
   const currency = settings.currency || "TND";
@@ -182,8 +186,8 @@ export async function getCartSnapshot(): Promise<CartSnapshot> {
 }
 
 export async function clearCart(cartId: number) {
-  execute("DELETE FROM cart_items WHERE cart_id = ?", [cartId]);
-  execute("UPDATE carts SET coupon_code = NULL, updated_at = datetime('now') WHERE id = ?", [
+  await execute("DELETE FROM cart_items WHERE cart_id = ?", [cartId]);
+  await execute("UPDATE carts SET coupon_code = NULL, updated_at = NOW() WHERE id = ?", [
     cartId,
   ]);
 }

@@ -11,8 +11,8 @@ type EmailInput = {
  * email_outbox until a real provider is configured. In development the
  * message and any magic link are also printed to the server console.
  */
-export function queueEmail({ to, subject, body }: EmailInput): void {
-  execute(
+export async function queueEmail({ to, subject, body }: EmailInput): Promise<void> {
+  await execute(
     "INSERT INTO email_outbox (to_email, subject, body) VALUES (?, ?, ?)",
     [to, subject, body],
   );

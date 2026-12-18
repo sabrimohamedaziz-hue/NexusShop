@@ -1,113 +1,181 @@
-import fs from "node:fs";
-import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Pool, types, type PoolClient, type QueryResultRow } from "pg";
 
-type DbParam = string | number | bigint | null | Uint8Array;
+type DbParam = string | number | bigint | boolean | null | Uint8Array | Date;
+
+// Match SQLite's JS number semantics for BIGINT/COUNT/SUM results (safe up to 2^53 - 1).
+types.setTypeParser(20, (value: string) => {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) ? parsed : value;
+});
+types.setTypeParser(1700, (value: string) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : value;
+});
+// Serialize TIMESTAMPTZ consistently as UTC ISO-8601 strings for Server/Client props.
+types.setTypeParser(1184, (value: string) => new Date(value).toISOString());
+// Keep DATE values as plain YYYY-MM-DD strings.
+types.setTypeParser(1082, (value: string) => value);
 
 const globalForDb = globalThis as unknown as {
-  nexusDb?: DatabaseSync;
-  nexusDbInitialized?: boolean;
+  nexusPgPool?: Pool;
+  nexusPgTx?: AsyncLocalStorage<PoolClient>;
 };
 
-export const databasePath = path.resolve(
-  /*turbopackIgnore: true*/ process.cwd(),
-  process.env.DATABASE_PATH || "data/nexus.db",
-);
+const txStorage = globalForDb.nexusPgTx ?? new AsyncLocalStorage<PoolClient>();
+globalForDb.nexusPgTx = txStorage;
 
-function readSql(relativePath: string) {
-  return fs.readFileSync(path.join(/*turbopackIgnore: true*/ process.cwd(), relativePath), "utf8");
-}
-
-function initialize(db: DatabaseSync) {
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      filename TEXT PRIMARY KEY,
-      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+function getConnectionString(): string {
+  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL || "";
+  if (!url) {
+    throw new Error(
+      "DATABASE_URL is not configured. Set it to your Supabase Postgres connection string (Transaction pooler port 6543 on Vercel).",
     );
-  `);
+  }
+  return url;
+}
 
-  const migrationsDir = path.join(process.cwd(), "db", "migrations");
-  const files = fs
-    .readdirSync(migrationsDir)
-    .filter((file) => file.endsWith(".sql"))
-    .sort();
+function getPool(): Pool {
+  if (!globalForDb.nexusPgPool) {
+    const connectionString = getConnectionString();
+    const isLocal =
+      /localhost|127\.0\.0\.1|\[::1\]/i.test(connectionString) ||
+      /[?&]sslmode=disable\b/i.test(connectionString);
+    const hasExplicitSslMode = /[?&]sslmode=(require|verify-ca|verify-full)\b/i.test(
+      connectionString,
+    );
 
-  for (const file of files) {
-    const applied = db
-      .prepare("SELECT filename FROM schema_migrations WHERE filename = ?")
-      .get(file);
-    if (applied) continue;
+    globalForDb.nexusPgPool = new Pool({
+      connectionString,
+      max: process.env.VERCEL ? 3 : 10,
+      idleTimeoutMillis: 20_000,
+      connectionTimeoutMillis: 15_000,
+      ssl: isLocal ? false : hasExplicitSslMode ? undefined : { rejectUnauthorized: false },
+    });
+  }
+  return globalForDb.nexusPgPool;
+}
 
-    const sql = readSql(path.join("db", "migrations", file));
-    db.exec("BEGIN;");
-    try {
-      db.exec(sql);
-      db.prepare("INSERT INTO schema_migrations (filename) VALUES (?)").run(file);
-      db.exec("COMMIT;");
-    } catch (error) {
-      db.exec("ROLLBACK;");
-      throw error;
+export function getDbLabel(): string {
+  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  if (!url) return "PostgreSQL (unconfigured)";
+  try {
+    const parsed = new URL(url);
+    return `PostgreSQL (${parsed.host}${parsed.pathname})`;
+  } catch {
+    return "PostgreSQL";
+  }
+}
+
+export function getDb(): Pool {
+  return getPool();
+}
+
+export async function closeDb(): Promise<void> {
+  if (globalForDb.nexusPgPool) {
+    const pool = globalForDb.nexusPgPool;
+    globalForDb.nexusPgPool = undefined;
+    await pool.end();
+  }
+}
+
+/**
+ * Convert positional `?` placeholders outside SQL string literals and quoted
+ * identifiers to Postgres `$1, $2, ...` syntax. Queries are executed unnamed
+ * so Supavisor transaction pooling (port 6543) never hits prepared-statement errors.
+ */
+function normalizePlaceholders(sql: string): string {
+  let index = 0;
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && !inDouble) {
+      out += ch;
+      if (inSingle && sql[i + 1] === "'") {
+        out += "'";
+        i++;
+      } else {
+        inSingle = !inSingle;
+      }
+      continue;
     }
-  }
-
-  const settingsCount = db
-    .prepare("SELECT COUNT(*) AS count FROM store_settings")
-    .get() as { count: number };
-
-  if (Number(settingsCount.count) === 0) {
-    db.exec("BEGIN;");
-    try {
-      db.exec(readSql(path.join("db", "seed.sql")));
-      db.exec("COMMIT;");
-    } catch (error) {
-      db.exec("ROLLBACK;");
-      throw error;
+    if (ch === '"' && !inSingle) {
+      out += ch;
+      if (inDouble && sql[i + 1] === '"') {
+        out += '"';
+        i++;
+      } else {
+        inDouble = !inDouble;
+      }
+      continue;
     }
+    if (ch === "?" && !inSingle && !inDouble) {
+      index += 1;
+      out += `$${index}`;
+      continue;
+    }
+    out += ch;
   }
+  return out;
 }
 
-export function getDb(): DatabaseSync {
-  if (!globalForDb.nexusDb) {
-    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
-    globalForDb.nexusDb = new DatabaseSync(databasePath);
-  }
-  if (!globalForDb.nexusDbInitialized) {
-    initialize(globalForDb.nexusDb);
-    globalForDb.nexusDbInitialized = true;
-  }
-  return globalForDb.nexusDb;
+function activeExecutor(): Pool | PoolClient {
+  return txStorage.getStore() ?? getPool();
 }
 
-export function queryAll<T>(sql: string, params: DbParam[] = []): T[] {
-  const statement = getDb().prepare(sql);
-  return statement.all(...params) as T[];
+export async function queryAll<T = QueryResultRow>(
+  sql: string,
+  params: DbParam[] = [],
+): Promise<T[]> {
+  const result = await activeExecutor().query(normalizePlaceholders(sql), params);
+  return result.rows as T[];
 }
 
-export function queryOne<T>(sql: string, params: DbParam[] = []): T | undefined {
-  const statement = getDb().prepare(sql);
-  return statement.get(...params) as T | undefined;
+export async function queryOne<T = QueryResultRow>(
+  sql: string,
+  params: DbParam[] = [],
+): Promise<T | undefined> {
+  const result = await activeExecutor().query(normalizePlaceholders(sql), params);
+  return result.rows[0] as T | undefined;
 }
 
-export function execute(sql: string, params: DbParam[] = []) {
-  const result = getDb().prepare(sql).run(...params);
+export async function execute(
+  sql: string,
+  params: DbParam[] = [],
+): Promise<{ changes: number; lastInsertRowid: number }> {
+  const result = await activeExecutor().query(normalizePlaceholders(sql), params);
+  const firstRow = result.rows[0] as { id?: number | string } | undefined;
   return {
-    changes: Number(result.changes),
-    lastInsertRowid: Number(result.lastInsertRowid),
+    changes: result.rowCount ?? 0,
+    lastInsertRowid: firstRow?.id !== undefined ? Number(firstRow.id) : 0,
   };
 }
 
-export function transaction<T>(fn: () => T): T {
-  const db = getDb();
-  db.exec("BEGIN IMMEDIATE;");
+export async function execSql(sql: string): Promise<void> {
+  await activeExecutor().query(sql);
+}
+
+export async function transaction<T>(fn: () => Promise<T>): Promise<T> {
+  if (txStorage.getStore()) {
+    return fn();
+  }
+  const client = await getPool().connect();
   try {
-    const value = fn();
-    db.exec("COMMIT;");
+    await client.query("BEGIN");
+    const value = await txStorage.run(client, fn);
+    await client.query("COMMIT");
     return value;
   } catch (error) {
-    db.exec("ROLLBACK;");
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Preserve the original failure.
+    }
     throw error;
+  } finally {
+    client.release();
   }
 }

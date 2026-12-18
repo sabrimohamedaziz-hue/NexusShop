@@ -24,21 +24,25 @@ export default async function AdminPaymentsPage({
   const actor = await requirePermission(PERMISSIONS.paymentsVerify);
   const canOrders = actor.permissions.includes(PERMISSIONS.ordersManage);
   const params = await searchParams;
-  const settings = getSettings();
+  const status = typeof params.status === "string" ? params.status : "";
+  const [settings, payments, verifiedTotalRow, awaiting, enabledProvidersRow] = await Promise.all([
+    getSettings(),
+    queryAll<Payment>(
+      `SELECT p.id, p.order_id, o.order_number, o.customer_name, p.provider, p.status,
+              p.amount_minor, p.currency, p.reference, p.reviewed_at, p.created_at
+       FROM payments p JOIN orders o ON o.id = p.order_id
+       ${status ? "WHERE p.status = ?" : ""}
+       ORDER BY CASE WHEN p.status IN ('pending','verification') THEN 0 ELSE 1 END, p.created_at DESC, p.id DESC LIMIT 200`,
+      status ? [status] : [],
+    ),
+    queryOne<{ total: number }>("SELECT COALESCE(SUM(amount_minor),0) AS total FROM payments WHERE status = 'paid'"),
+    queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(amount_minor),0) AS total, COUNT(*) AS count FROM payments WHERE status IN ('pending','verification')"),
+    queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM payment_providers WHERE is_enabled = 1"),
+  ]);
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
-  const status = typeof params.status === "string" ? params.status : "";
-  const payments = queryAll<Payment>(
-    `SELECT p.id, p.order_id, o.order_number, o.customer_name, p.provider, p.status,
-            p.amount_minor, p.currency, p.reference, p.reviewed_at, p.created_at
-     FROM payments p JOIN orders o ON o.id = p.order_id
-     ${status ? "WHERE p.status = ?" : ""}
-     ORDER BY CASE WHEN p.status IN ('pending','verification') THEN 0 ELSE 1 END, p.created_at DESC, p.id DESC LIMIT 200`,
-    status ? [status] : [],
-  );
-  const verifiedTotal = queryOne<{ total: number }>("SELECT COALESCE(SUM(amount_minor),0) AS total FROM payments WHERE status = 'paid'")?.total ?? 0;
-  const awaiting = queryOne<{ total: number; count: number }>("SELECT COALESCE(SUM(amount_minor),0) AS total, COUNT(*) AS count FROM payments WHERE status IN ('pending','verification')");
-  const enabledProviders = queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM payment_providers WHERE is_enabled = 1")?.count ?? 0;
+  const verifiedTotal = verifiedTotalRow?.total ?? 0;
+  const enabledProviders = enabledProvidersRow?.count ?? 0;
 
   return (
     <>

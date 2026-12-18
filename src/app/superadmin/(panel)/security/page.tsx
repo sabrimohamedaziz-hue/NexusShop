@@ -16,21 +16,23 @@ export default async function SecurityPage({
   await requireSuperAdmin();
   const currentHash = await getCurrentSessionTokenHash();
   const params = await searchParams;
-  const settings = getSettings();
-  const sessions = queryAll<{ id: number; user_id: number; token_hash: string; name: string; email: string; roles: string | null; ip_address: string | null; user_agent: string | null; created_at: string; expires_at: string; last_seen_at: string }>(
-    `SELECT s.id, s.user_id, s.token_hash, u.name, u.email,
-            (SELECT GROUP_CONCAT(r.name, ', ') FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roles,
-            s.ip_address, s.user_agent, s.created_at, s.expires_at, s.last_seen_at
-     FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.revoked_at IS NULL AND s.expires_at > datetime('now')
-     ORDER BY s.last_seen_at DESC, s.id DESC LIMIT 100`,
-  );
-  const attempts = queryAll<{ id: number; email: string; ip_address: string | null; success: number; created_at: string }>(
-    "SELECT id, email, ip_address, success, created_at FROM login_attempts ORDER BY created_at DESC, id DESC LIMIT 30",
-  );
-  const securityEvents = queryAll<{ id: number; action: string; actor_email: string | null; ip_address: string | null; created_at: string }>(
-    "SELECT id, action, actor_email, ip_address, created_at FROM audit_logs WHERE action LIKE 'auth.%' OR action LIKE 'security.%' OR action LIKE 'admin.%' ORDER BY created_at DESC, id DESC LIMIT 20",
-  );
+  const [settings, sessions, attempts, securityEvents] = await Promise.all([
+    getSettings(),
+    queryAll<{ id: number; user_id: number; token_hash: string; name: string; email: string; roles: string | null; ip_address: string | null; user_agent: string | null; created_at: string; expires_at: string; last_seen_at: string }>(
+      `SELECT s.id, s.user_id, s.token_hash, u.name, u.email,
+              (SELECT STRING_AGG(r.name, ', ') FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roles,
+              s.ip_address, s.user_agent, s.created_at, s.expires_at, s.last_seen_at
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.revoked_at IS NULL AND s.expires_at > NOW()
+       ORDER BY s.last_seen_at DESC, s.id DESC LIMIT 100`,
+    ),
+    queryAll<{ id: number; email: string; ip_address: string | null; success: number; created_at: string }>(
+      "SELECT id, email, ip_address, success, created_at FROM login_attempts ORDER BY created_at DESC, id DESC LIMIT 30",
+    ),
+    queryAll<{ id: number; action: string; actor_email: string | null; ip_address: string | null; created_at: string }>(
+      "SELECT id, action, actor_email, ip_address, created_at FROM audit_logs WHERE action LIKE 'auth.%' OR action LIKE 'security.%' OR action LIKE 'admin.%' ORDER BY created_at DESC, id DESC LIMIT 20",
+    ),
+  ]);
 
   return (
     <>

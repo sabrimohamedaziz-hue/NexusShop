@@ -14,9 +14,9 @@ import { getSetting } from "@/lib/settings";
 export const dynamic = "force-dynamic";
 
 export async function generateMetadata(): Promise<Metadata> {
-  const storeName = getSetting("store_name", "NEXUS SHOP");
-  const tagline = getSetting("tagline", "LEVEL UP YOUR GAME.");
-  const description = getSetting(
+  const storeName = await getSetting("store_name", "NEXUS SHOP");
+  const tagline = await getSetting("tagline", "LEVEL UP YOUR GAME.");
+  const description = await getSetting(
     "meta_description",
     "Digital gaming subscriptions, gift cards and digital products.",
   );

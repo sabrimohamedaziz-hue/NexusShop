@@ -28,14 +28,14 @@ export default async function AdminCustomersPage({
   const values: string[] = [];
   if (q) {
     const pattern = `%${escapeLike(q)}%`;
-    where.push("(u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')");
+    where.push("(u.name ILIKE ? ESCAPE '\\' OR u.email ILIKE ? ESCAPE '\\')");
     values.push(pattern, pattern);
   }
   if (status) { where.push("u.account_status = ?"); values.push(status); }
-  const customers = queryAll<Customer>(
+  const customers = await queryAll<Customer>(
     `SELECT u.id, u.name, u.email, u.account_status, u.created_at,
             (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS order_count,
-            (SELECT GROUP_CONCAT(r.name, ', ') FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roles
+            (SELECT STRING_AGG(r.name, ', ') FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id) AS roles
      FROM users u WHERE ${where.join(" AND ")} ORDER BY u.created_at DESC, u.id DESC LIMIT 200`,
     values,
   );

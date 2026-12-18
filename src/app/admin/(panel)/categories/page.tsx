@@ -49,7 +49,7 @@ export default async function CategoriesPage({
 }) {
   await requirePermission(PERMISSIONS.categoriesManage);
   const params = await searchParams;
-  const categories = queryAll<CategoryRow>(
+  const categories = await queryAll<CategoryRow>(
     `SELECT c.*, (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.is_archived = 0) AS product_count
      FROM categories c ORDER BY c.sort_order, c.name`,
   );

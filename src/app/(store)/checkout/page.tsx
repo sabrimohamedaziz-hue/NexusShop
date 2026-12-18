@@ -32,18 +32,18 @@ export default async function CheckoutPage({
   if (items.some((item) => item.is_archived || !["in_stock", "preorder"].includes(item.availability))) {
     redirect("/cart?error=Remove%20unavailable%20items%20before%20checkout.");
   }
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
   const rawTax = Number(settings.tax_rate || 0);
   const taxRate = Number.isFinite(rawTax) ? Math.max(0, Math.min(100, rawTax)) : 0;
   const couponResult = couponCode
-    ? validateCoupon(couponCode, items, user.id)
+    ? await validateCoupon(couponCode, items, user.id)
     : null;
   const discount = couponResult?.ok ? couponResult.discountMinor : 0;
   const tax = Math.round(((subtotal - discount) * taxRate) / 100);
   const total = Math.max(0, subtotal - discount + tax);
-  const providers = queryAll<Provider>(
+  const providers = await queryAll<Provider>(
     "SELECT slug, name, description, is_manual FROM payment_providers WHERE is_enabled = 1 ORDER BY is_manual DESC, name",
   );
 

@@ -20,8 +20,10 @@ export default async function GlobalSettingsPage({
 }) {
   await requireSuperAdmin();
   const params = await searchParams;
-  const settings = getSettings();
-  const providers = queryAll<Provider>("SELECT * FROM payment_providers ORDER BY is_manual DESC, name");
+  const [settings, providers] = await Promise.all([
+    getSettings(),
+    queryAll<Provider>("SELECT * FROM payment_providers ORDER BY is_manual DESC, name"),
+  ]);
   const maintenance = settings.maintenance_mode === "true";
 
   return (

@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
 import { getCartSummary } from "@/lib/cart";
-import { getSetting, getSettings } from "@/lib/settings";
+import { getSettings } from "@/lib/settings";
 import { Logo } from "@/components/Logo";
 import { StoreSearch } from "@/components/StoreSearch";
 import { CartButton } from "@/components/CartButton";
@@ -19,12 +19,14 @@ import { NavLinks } from "@/components/NavLinks";
 import { SnowToggle } from "@/components/SnowToggle";
 
 export async function StoreHeader() {
-  const user = await getCurrentUser();
-  const { count } = await getCartSummary();
-  const announcement = [getSetting("global_notification"), getSetting("announcement")]
+  const [user, { count }, settings] = await Promise.all([
+    getCurrentUser(),
+    getCartSummary(),
+    getSettings(),
+  ]);
+  const announcement = [settings.global_notification, settings.announcement]
     .filter(Boolean)
     .join(" · ");
-  const settings = getSettings();
 
   return (
     <>
@@ -77,8 +79,8 @@ export async function StoreHeader() {
   );
 }
 
-export function StoreFooter() {
-  const settings = getSettings();
+export async function StoreFooter() {
+  const settings = await getSettings();
   const socials = (
     [
       ["Instagram", settings.social_instagram],

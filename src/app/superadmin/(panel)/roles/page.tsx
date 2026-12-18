@@ -20,16 +20,18 @@ export default async function RolesPage({
 }) {
   await requireSuperAdmin();
   const params = await searchParams;
-  const roles = queryAll<Role>(
-    `SELECT r.*,
-       (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id) AS user_count,
-       (SELECT COUNT(*) FROM role_permissions rp WHERE rp.role_id = r.id) AS permission_count
-     FROM roles r ORDER BY r.is_system DESC, r.name`,
-  );
-  const permissions = queryAll<Permission>("SELECT id, name, slug, description FROM permissions ORDER BY name");
-  const allRolePermissions = queryAll<{ role_id: number; permission_id: number }>(
-    "SELECT role_id, permission_id FROM role_permissions",
-  );
+  const [roles, permissions, allRolePermissions] = await Promise.all([
+    queryAll<Role>(
+      `SELECT r.*,
+         (SELECT COUNT(*) FROM user_roles ur WHERE ur.role_id = r.id) AS user_count,
+         (SELECT COUNT(*) FROM role_permissions rp WHERE rp.role_id = r.id) AS permission_count
+       FROM roles r ORDER BY r.is_system DESC, r.name`,
+    ),
+    queryAll<Permission>("SELECT id, name, slug, description FROM permissions ORDER BY name"),
+    queryAll<{ role_id: number; permission_id: number }>(
+      "SELECT role_id, permission_id FROM role_permissions",
+    ),
+  ]);
   const rolePermissionsMap = new Map<number, Set<number>>();
   for (const row of allRolePermissions) {
     const set = rolePermissionsMap.get(row.role_id) ?? new Set<number>();

@@ -28,7 +28,7 @@ export default async function AdminDashboard({
 }) {
   const params = await searchParams;
   const actor = await requirePermission(PERMISSIONS.dashboardView);
-  const settings = getSettings();
+  const settings = await getSettings();
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent || 3);
   const money = (minor: number) => formatMoney(minor, settings.currency || "TND", symbol, exponent);
@@ -44,47 +44,47 @@ export default async function AdminDashboard({
   const canSupport = actor.permissions.includes(PERMISSIONS.supportManage);
 
   const totalSales = canOrders || canSeeCommerce
-    ? queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'paid'")?.total ?? 0
+    ? (await queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'paid'"))?.total ?? 0
     : 0;
   const todaySales = canOrders
-    ? queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'paid' AND created_at >= date('now')")?.total ?? 0
+    ? (await queryOne<{ total: number }>("SELECT COALESCE(SUM(total_minor),0) AS total FROM orders WHERE payment_status = 'paid' AND created_at >= DATE_TRUNC('day', NOW() AT TIME ZONE 'UTC')"))?.total ?? 0
     : 0;
   const totalOrders = canOrders || canSeeCommerce
-    ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders")?.count ?? 0
+    ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders"))?.count ?? 0
     : 0;
   const pendingOrders = canOrders
-    ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders WHERE payment_status IN ('pending','verification')")?.count ?? 0
+    ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders WHERE payment_status IN ('pending','verification')"))?.count ?? 0
     : 0;
   const completedOrders = canOrders
-    ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders WHERE fulfillment_status = 'completed'")?.count ?? 0
+    ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM orders WHERE fulfillment_status = 'completed'"))?.count ?? 0
     : 0;
   const customers = canCustomers
-    ? queryOne<{ count: number }>(
+    ? (await queryOne<{ count: number }>(
         "SELECT COUNT(*) AS count FROM users u WHERE NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)",
-      )?.count ?? 0
+      ))?.count ?? 0
     : 0;
   const activeProducts = canProducts
-    ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM products WHERE is_archived = 0")?.count ?? 0
+    ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM products WHERE is_archived = 0"))?.count ?? 0
     : 0;
   const lowStock = canProducts
-    ? queryOne<{ count: number }>(
+    ? (await queryOne<{ count: number }>(
         `SELECT COUNT(*) AS count FROM products p
          WHERE p.is_archived = 0 AND (
            (p.stock_quantity IS NOT NULL AND p.stock_quantity <= 5)
            OR (p.delivery_type = 'automatic' AND
                (SELECT COUNT(*) FROM digital_stock ds WHERE ds.product_id = p.id AND ds.status = 'available') <= 5)
          )`,
-      )?.count ?? 0
+      ))?.count ?? 0
     : 0;
 
   const salesByDay = canSeeCommerce
-    ? queryAll<{ day: string; total: number }>(
-        "SELECT date(created_at) AS day, SUM(total_minor) AS total FROM orders WHERE payment_status = 'paid' AND created_at >= datetime('now','-13 days') GROUP BY date(created_at)",
+    ? await queryAll<{ day: string; total: number }>(
+        "SELECT (created_at AT TIME ZONE 'UTC')::date::text AS day, SUM(total_minor) AS total FROM orders WHERE payment_status = 'paid' AND created_at >= NOW() - INTERVAL '13 days' GROUP BY (created_at AT TIME ZONE 'UTC')::date",
       )
     : [];
   const ordersByDay = canSeeCommerce
-    ? queryAll<{ day: string; count: number }>(
-        "SELECT date(created_at) AS day, COUNT(*) AS count FROM orders WHERE created_at >= datetime('now','-13 days') GROUP BY date(created_at)",
+    ? await queryAll<{ day: string; count: number }>(
+        "SELECT (created_at AT TIME ZONE 'UTC')::date::text AS day, COUNT(*) AS count FROM orders WHERE created_at >= NOW() - INTERVAL '13 days' GROUP BY (created_at AT TIME ZONE 'UTC')::date",
       )
     : [];
   const days = Array.from({ length: 14 }, (_, index) => {
@@ -98,7 +98,7 @@ export default async function AdminDashboard({
   const ordersSeries = days.map((day) => ({ label: day.slice(8), value: ordersMap.get(day) ?? 0 }));
 
   const bestSellers = canSeeCommerce
-    ? queryAll<{ label: string; value: number }>(
+    ? await queryAll<{ label: string; value: number }>(
         `SELECT oi.product_name AS label, SUM(oi.quantity) AS value
          FROM order_items oi JOIN orders o ON o.id = oi.order_id
          WHERE o.payment_status NOT IN ('cancelled', 'failed') AND o.fulfillment_status != 'cancelled'
@@ -106,7 +106,7 @@ export default async function AdminDashboard({
       )
     : [];
   const revenueByCategory = canSeeCommerce
-    ? queryAll<{ label: string; value: number }>(
+    ? await queryAll<{ label: string; value: number }>(
         `SELECT COALESCE(c.name, 'Uncategorized') AS label, SUM(oi.line_total_minor) AS value
          FROM order_items oi
          JOIN orders o ON o.id = oi.order_id
@@ -117,7 +117,7 @@ export default async function AdminDashboard({
       )
     : [];
   const statusDistribution = canSeeCommerce
-    ? queryAll<{ label: string; value: number }>(
+    ? await queryAll<{ label: string; value: number }>(
         `SELECT CASE
            WHEN payment_status = 'refunded' THEN 'Refunded'
            WHEN payment_status = 'pending' THEN 'Pending Payment'
@@ -132,17 +132,17 @@ export default async function AdminDashboard({
       )
     : [];
   const recentOrders = canOrders
-    ? queryAll<{
+    ? await queryAll<{
         id: number; order_number: string; customer_name: string; total_minor: number;
         currency: string; payment_status: string; fulfillment_status: string; created_at: string;
       }>(
         "SELECT id, order_number, customer_name, total_minor, currency, payment_status, fulfillment_status, created_at FROM orders ORDER BY created_at DESC, id DESC LIMIT 8",
       )
     : [];
-  const supportOpen = canSupport ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE status IN ('open','in_progress')")?.count ?? 0 : 0;
-  const supportWaiting = canSupport ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE status = 'waiting_customer'")?.count ?? 0 : 0;
-  const supportUnassigned = canSupport ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE assigned_to IS NULL AND status NOT IN ('resolved','closed')")?.count ?? 0 : 0;
-  const supportUrgent = canSupport ? queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE priority IN ('high','urgent') AND status NOT IN ('resolved','closed')")?.count ?? 0 : 0;
+  const supportOpen = canSupport ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE status IN ('open','in_progress')"))?.count ?? 0 : 0;
+  const supportWaiting = canSupport ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE status = 'waiting_customer'"))?.count ?? 0 : 0;
+  const supportUnassigned = canSupport ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE assigned_to IS NULL AND status NOT IN ('resolved','closed')"))?.count ?? 0 : 0;
+  const supportUrgent = canSupport ? (await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM support_tickets WHERE priority IN ('high','urgent') AND status NOT IN ('resolved','closed')"))?.count ?? 0 : 0;
 
   const cards = [
     { label: "Total sales", value: money(totalSales), note: "Paid orders only", icon: Wallet, color: "var(--blue)", permission: PERMISSIONS.ordersManage },

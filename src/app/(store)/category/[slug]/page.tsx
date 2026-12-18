@@ -10,7 +10,7 @@ import type { CategoryRow, ProductRow } from "@/lib/types";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const category = queryOne<{ name: string; description: string | null }>(
+  const category = await queryOne<{ name: string; description: string | null }>(
     "SELECT name, description FROM categories WHERE slug = ? AND is_active = 1",
     [slug],
   );
@@ -25,13 +25,13 @@ export default async function CategoryPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const category = queryOne<CategoryRow>(
+  const category = await queryOne<CategoryRow>(
     "SELECT * FROM categories WHERE slug = ? AND is_active = 1",
     [slug],
   );
   if (!category) notFound();
-  const settings = getSettings();
-  const products = queryAll<ProductRow>(
+  const settings = await getSettings();
+  const products = await queryAll<ProductRow>(
     `SELECT p.*, c.name AS category_name, c.slug AS category_slug
      FROM products p JOIN categories c ON c.id = p.category_id
      WHERE p.category_id = ? AND p.is_archived = 0 AND p.availability != 'unavailable'
