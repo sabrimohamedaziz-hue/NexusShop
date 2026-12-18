@@ -37,20 +37,33 @@ function getConnectionString(): string {
 
 function getPool(): Pool {
   if (!globalForDb.nexusPgPool) {
-    const connectionString = getConnectionString();
+    const rawConnectionString = getConnectionString();
     const isLocal =
-      /localhost|127\.0\.0\.1|\[::1\]/i.test(connectionString) ||
-      /[?&]sslmode=disable\b/i.test(connectionString);
-    const hasExplicitSslMode = /[?&]sslmode=(require|verify-ca|verify-full)\b/i.test(
-      connectionString,
+      /localhost|127\.0\.0\.1|\[::1\]/i.test(rawConnectionString) ||
+      /[?&]sslmode=disable\b/i.test(rawConnectionString);
+    const wantsStrictVerify = /[?&]sslmode=(verify-ca|verify-full)\b/i.test(
+      rawConnectionString,
     );
+
+    let connectionString = rawConnectionString;
+    if (!isLocal && !wantsStrictVerify) {
+      try {
+        const parsed = new URL(rawConnectionString);
+        if (parsed.searchParams.has("sslmode")) {
+          parsed.searchParams.delete("sslmode");
+          connectionString = parsed.toString();
+        }
+      } catch {
+        // Leave connectionString as-is if URL parsing fails.
+      }
+    }
 
     globalForDb.nexusPgPool = new Pool({
       connectionString,
       max: process.env.VERCEL ? 3 : 10,
       idleTimeoutMillis: 20_000,
       connectionTimeoutMillis: 15_000,
-      ssl: isLocal ? false : hasExplicitSslMode ? undefined : { rejectUnauthorized: false },
+      ssl: isLocal ? false : wantsStrictVerify ? undefined : { rejectUnauthorized: false },
     });
   }
   return globalForDb.nexusPgPool;
