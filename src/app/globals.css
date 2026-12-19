@@ -3808,7 +3808,7 @@ hr {
   }
 
   .product-detail {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 28px;
   }
 
@@ -3823,7 +3823,7 @@ hr {
   .cart-layout,
   .checkout-grid,
   .split {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .summary-card {
@@ -3832,7 +3832,7 @@ hr {
 
   .auth-shell,
   .admin-login-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .auth-art,
@@ -3841,25 +3841,45 @@ hr {
   }
 
   .account-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .account-nav {
     position: static;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
 
   .account-nav nav {
     flex-direction: row;
+    align-items: center;
     overflow-x: auto;
-    gap: 3px;
+    gap: 6px;
+    max-width: 100%;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
   }
 
-  .account-nav nav a {
+  .account-nav nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .account-nav nav a,
+  .account-nav nav form,
+  .account-nav nav .account-signout-btn {
+    flex: none;
     white-space: nowrap;
   }
 
+  .account-nav nav a.active {
+    box-shadow: inset 0 -2px 0 var(--blue);
+  }
+
   .dashboard-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .dashboard-sidebar {
@@ -3888,15 +3908,15 @@ hr {
   }
 
   .detail-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .chart-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .promo {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .promo-media {
@@ -4066,7 +4086,7 @@ hr {
   }
 
   .trust-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .hero-meta .chip:nth-child(3) {
@@ -4074,7 +4094,7 @@ hr {
   }
 
   .footer-top {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 28px;
     padding: 44px 0 32px;
   }
@@ -4085,13 +4105,13 @@ hr {
   }
 
   .form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .grid-2,
   .grid-3,
   .grid-4 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .stat-grid {
@@ -4149,11 +4169,11 @@ hr {
   }
 
   .product-facts {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .quick-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .account-hero {
@@ -4190,7 +4210,7 @@ hr {
   }
 
   .stat-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -7372,7 +7392,7 @@ html[data-snow="off"] .snowfall {
 /* Responsive refinements for Hero Showcase & Nexus 2.0 */
 @media (max-width: 980px) {
   .hero--split .hero-inner {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     text-align: center;
     padding: 68px 0 128px;
     gap: 44px;
@@ -7893,7 +7913,7 @@ svg {
 @media (max-width: 480px) {
   /* Full-width balanced cards on phones (fixes overridden max-width: 460px rules). */
   .product-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
 
@@ -7965,5 +7985,114 @@ svg {
 
   .announcement-track span {
     padding: 0;
+  }
+}
+
+/* ==========================================================================
+   Prevent intrinsic-width blowout inside iOS / in-app WebViews
+   ========================================================================== */
+
+html {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+body {
+  width: 100%;
+  max-width: 100%;
+}
+
+.account-shell > *,
+.dashboard-shell > *,
+.cart-layout > *,
+.checkout-grid > *,
+.split > *,
+.detail-grid > *,
+.panel,
+.card,
+.table-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.table-wrap {
+  width: 100%;
+}
+
+.account-user > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.account-user strong,
+.account-user span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-nav nav a svg,
+.account-signout-btn svg {
+  flex: none;
+}
+
+.account-signout-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.account-signout-btn:hover {
+  background: rgba(244, 246, 255, 0.05);
+  color: var(--ice);
+}
+
+@media (max-width: 980px) {
+  .account-nav nav form {
+    margin-top: 0;
+  }
+
+  .account-signout-btn {
+    width: auto;
+  }
+}
+
+@media (max-width: 760px) {
+  .account-hero {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 18px;
+  }
+
+  .account-hero .avatar {
+    width: 48px !important;
+    height: 48px !important;
+    font-size: 17px !important;
+  }
+
+  .quick-grid {
+    gap: 10px;
+  }
+
+  .quick-card {
+    padding: 14px 16px;
+  }
+
+  .panel-head {
+    padding: 14px 16px;
+  }
+
+  .panel-body,
+  .panel-pad {
+    padding: 16px;
   }
 }

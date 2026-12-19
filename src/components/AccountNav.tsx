@@ -62,7 +62,7 @@ export function AccountNav({ user }: { user: NavUser }) {
           </Link>
         )}
         <form action={logoutAction}>
-          <button type="submit" className="text-button" style={{ display: "flex", alignItems: "center", gap: 9, padding: "9px 10px", width: "100%", fontSize: 12 }}>
+          <button type="submit" className="text-button account-signout-btn">
             <LogOut size={14} /> Sign out
           </button>
         </form>
