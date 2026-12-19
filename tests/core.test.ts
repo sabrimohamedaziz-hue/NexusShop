@@ -130,6 +130,59 @@ test("discord webhook validation blocks non-Discord hosts and neutralizes mentio
   assert.equal(sanitizeDiscordText("Hello @everyone\nworld", 20), "Hello @\u200beveryone wor");
 });
 
+test("discord interactions verify Ed25519 signatures and enforce ticket helpers", async () => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const {
+    verifyDiscordSignature,
+    hasStaffPermission,
+    extractTicketOwnerId,
+    safeTicketChannelSlug,
+    isTicketCategoryKey,
+  } = await import("../src/lib/discord-interactions");
+
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const rawPubHex = spki.subarray(spki.length - 32).toString("hex");
+  const timestamp = "1797712000";
+  const body = JSON.stringify({ type: 1 });
+  const sigHex = sign(null, Buffer.from(timestamp + body, "utf8"), privateKey).toString("hex");
+
+  assert.equal(
+    verifyDiscordSignature({ publicKeyHex: rawPubHex, signatureHex: sigHex, timestamp, rawBody: body }),
+    true,
+  );
+  assert.equal(
+    verifyDiscordSignature({ publicKeyHex: rawPubHex, signatureHex: sigHex, timestamp, rawBody: '{"type":2}' }),
+    false,
+  );
+  assert.equal(
+    verifyDiscordSignature({ publicKeyHex: rawPubHex, signatureHex: "00".repeat(64), timestamp, rawBody: body }),
+    false,
+  );
+  assert.equal(
+    verifyDiscordSignature({ publicKeyHex: "bad", signatureHex: sigHex, timestamp, rawBody: body }),
+    false,
+  );
+  assert.equal(
+    verifyDiscordSignature({ publicKeyHex: rawPubHex, signatureHex: null, timestamp, rawBody: body }),
+    false,
+  );
+
+  assert.equal(hasStaffPermission(String(1n << 3n)), true);
+  assert.equal(hasStaffPermission(String(1n << 13n)), true);
+  assert.equal(hasStaffPermission(String(1n << 11n)), false);
+  assert.equal(hasStaffPermission(undefined), false);
+
+  assert.equal(
+    extractTicketOwnerId("nexus-ticket-owner:1583553312635093135 | category:order | Help"),
+    "1583553312635093135",
+  );
+  assert.equal(extractTicketOwnerId("general chat"), null);
+  assert.equal(safeTicketChannelSlug("Aziz_Dev!", "123456"), "ticket-aziz-dev-3456");
+  assert.equal(isTicketCategoryKey("order"), true);
+  assert.equal(isTicketCategoryKey("__proto__"), false);
+});
+
 test(
   "coupon validation enforces eligibility, intersection, minimums, limits, expiry, and cancelled redemptions",
   { skip: !hasTestDb ? "Set TEST_DATABASE_URL to run Postgres integration tests" : false },
