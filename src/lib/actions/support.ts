@@ -28,7 +28,18 @@ export async function createSupportTicketAction(formData: FormData) {
         [email],
       )
     )?.count ?? 0;
-  if (recentCount >= 5) {
+  const clientMeta = await getClientMeta();
+  const recentFromIp = clientMeta.ip
+    ? (
+        await queryOne<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM audit_logs
+           WHERE action = 'support.ticket.created' AND ip_address = ?
+             AND created_at >= NOW() - INTERVAL '15 minutes'`,
+          [clientMeta.ip],
+        )
+      )?.count ?? 0
+    : 0;
+  if (recentCount >= 5 || recentFromIp >= 10) {
     redirect("/contact?error=You%20have%20opened%20several%20tickets%20recently.%20Please%20wait%20a%20few%20minutes.");
   }
 

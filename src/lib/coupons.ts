@@ -65,8 +65,20 @@ export async function validateCoupon(
   if (coupon.expires_at && !nowIsBefore(coupon.expires_at)) {
     return { ok: false, message: "That coupon has expired." };
   }
-  if (coupon.usage_limit !== null && coupon.used_count >= coupon.usage_limit) {
-    return { ok: false, message: "That coupon has reached its usage limit." };
+  if (coupon.usage_limit !== null) {
+    // Count live redemptions so cancelled or failed orders release their slot.
+    const live = await queryOne<{ count: number }>(
+      `SELECT COUNT(*) AS count
+       FROM coupon_redemptions cr
+       JOIN orders o ON o.id = cr.order_id
+       WHERE cr.coupon_id = ?
+         AND o.payment_status NOT IN ('cancelled', 'failed')
+         AND o.fulfillment_status != 'cancelled'`,
+      [coupon.id],
+    );
+    if ((live?.count ?? 0) >= coupon.usage_limit) {
+      return { ok: false, message: "That coupon has reached its usage limit." };
+    }
   }
   if (userId !== null) {
     const used = await queryOne<{ count: number }>(

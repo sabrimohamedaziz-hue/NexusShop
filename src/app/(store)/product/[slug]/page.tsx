@@ -107,7 +107,7 @@ export default async function ProductPage({
     <>
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: structuredData }}
+        dangerouslySetInnerHTML={{ __html: structuredData.replace(/</g, "\\u003c") }}
       />
       <div className="container" style={{ paddingTop: 26 }}>
         <div className="breadcrumbs">

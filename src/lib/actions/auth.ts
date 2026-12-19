@@ -226,6 +226,21 @@ export async function registerAction(formData: FormData) {
   }
 
   const meta = await getClientMeta();
+  if (meta.ip) {
+    // Throttle bulk account creation from a single address.
+    const recentSignups =
+      (
+        await queryOne<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM audit_logs
+           WHERE action = 'auth.register' AND ip_address = ?
+             AND created_at >= NOW() - INTERVAL '1 hour'`,
+          [meta.ip],
+        )
+      )?.count ?? 0;
+    if (recentSignups >= 5) {
+      redirect(`/register?error=${encodeURIComponent("Too many accounts were created from this network. Try again later.")}&next=${encodeURIComponent(next)}`);
+    }
+  }
   const verificationToken = randomToken(32);
   let userId = 0;
   let duplicateEmail = false;

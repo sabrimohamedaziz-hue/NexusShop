@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Loader2, ShoppingCart } from "lucide-react";
 import { addToCartReturnAction } from "@/lib/actions/cart";
@@ -34,6 +34,21 @@ export function AddToCartForm({
   const [pending, startTransition] = useTransition();
   const [added, setAdded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncedQuantity, setSyncedQuantity] = useState(1);
+  const addedTimer = useRef<number | undefined>(undefined);
+
+  // The compact (mobile buy bar) form mirrors the quantity picked in the detail form.
+  useEffect(() => {
+    if (variant !== "compact") return;
+    const onQty = (event: Event) => {
+      const value = Number((event as CustomEvent<number>).detail);
+      if (Number.isInteger(value) && value >= 1 && value <= 10) setSyncedQuantity(value);
+    };
+    window.addEventListener(QTY_EVENT, onQty);
+    return () => window.removeEventListener(QTY_EVENT, onQty);
+  }, [variant]);
+
+  useEffect(() => () => window.clearTimeout(addedTimer.current), []);
 
   function submit(formData: FormData) {
     formData.set("productId", String(productId));
@@ -52,7 +67,8 @@ export function AddToCartForm({
       }
       setError(null);
       setAdded(true);
-      window.setTimeout(() => setAdded(false), 1600);
+      window.clearTimeout(addedTimer.current);
+      addedTimer.current = window.setTimeout(() => setAdded(false), 1600);
       router.refresh();
       dispatchToast({
         title: "Added to cart",
@@ -111,7 +127,7 @@ export function AddToCartForm({
   if (variant === "compact") {
     return (
       <form action={submit} className="mobile-buybar-form">
-        <input type="hidden" name="quantity" value="1" />
+        <input type="hidden" name="quantity" value={syncedQuantity} />
         <button
           ref={buttonRef}
           type="submit"

@@ -13,6 +13,8 @@ import { recordAudit } from "@/lib/audit";
 import { addOrderEvent } from "@/lib/orders";
 import { appUrl, queueEmail } from "@/lib/email";
 
+const MAX_OPEN_UNPAID_ORDERS = 3;
+
 type CheckoutItem = {
   product_id: number;
   name: string;
@@ -66,6 +68,32 @@ export async function placeOrderAction(formData: FormData) {
     .join("\n");
 
   const outcome = await transaction(async (): Promise<{ ok: true; orderId: number; total: number } | { ok: false; redirectTo: string }> => {
+    // Lock the cart first so a double-submitted checkout cannot turn one cart into two orders.
+    const lockedCart = await queryOne<{ id: number }>(
+      "SELECT id FROM carts WHERE id = ? FOR UPDATE",
+      [cart.id],
+    );
+    if (!lockedCart) {
+      return { ok: false, redirectTo: "/cart?error=Your%20cart%20is%20empty." };
+    }
+
+    // Unpaid orders hold stock, so cap how many a single account can keep open.
+    const openOrders =
+      (
+        await queryOne<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM orders
+           WHERE user_id = ? AND payment_status IN ('pending', 'verification')
+             AND fulfillment_status != 'cancelled'`,
+          [user.id],
+        )
+      )?.count ?? 0;
+    if (openOrders >= MAX_OPEN_UNPAID_ORDERS) {
+      return {
+        ok: false,
+        redirectTo: `/account/orders?error=${encodeURIComponent(`You already have ${openOrders} unpaid orders. Complete or cancel them before placing another.`)}`,
+      };
+    }
+
     const items = await queryAll<CheckoutItem>(
       `SELECT p.id AS product_id, p.name, p.slug, p.product_type, p.platform, p.region,
               p.price_minor, ci.quantity, p.category_id, p.delivery_type,
@@ -103,6 +131,12 @@ export async function placeOrderAction(formData: FormData) {
       "SELECT coupon_code FROM carts WHERE id = ?",
       [cart.id],
     );
+    if (currentCart?.coupon_code) {
+      // Serialize redemptions of the same coupon so usage limits hold under concurrent checkouts.
+      await queryOne("SELECT id FROM coupons WHERE LOWER(code) = LOWER(?) FOR UPDATE", [
+        currentCart.coupon_code,
+      ]);
+    }
     const coupon = currentCart?.coupon_code
       ? await validateCoupon(currentCart.coupon_code, items, user.id)
       : null;
