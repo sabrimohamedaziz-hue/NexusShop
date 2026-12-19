@@ -55,7 +55,7 @@ export async function StoreHeader() {
                 <span>{user.name.split(" ")[0]}</span>
               </Link>
             ) : (
-              <Link href="/login" className="btn btn-primary btn-sm" style={{ marginLeft: 4 }}>
+              <Link href="/login" className="btn btn-primary btn-sm header-login-btn">
                 Login / Register
               </Link>
             )}

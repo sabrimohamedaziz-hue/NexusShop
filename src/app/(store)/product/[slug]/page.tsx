@@ -109,7 +109,7 @@ export default async function ProductPage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: structuredData.replace(/</g, "\\u003c") }}
       />
-      <div className="container" style={{ paddingTop: 26 }}>
+      <div className="container breadcrumbs-bar">
         <div className="breadcrumbs">
           <Link href="/">Home</Link><span className="sep">/</span>
           <Link href="/store">Store</Link><span className="sep">/</span>
@@ -123,7 +123,7 @@ export default async function ProductPage({
         </div>
       </div>
 
-      <section className="section-sm">
+      <section className="section-sm product-detail-section">
         <div className="container">
           <div className="product-detail">
             <ProductGallery
@@ -236,7 +236,6 @@ export default async function ProductPage({
           />
         </div>
       </div>
-      <div className="mobile-buybar-spacer" aria-hidden="true" />
     </>
   );
 }
