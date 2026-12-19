@@ -12,6 +12,7 @@
     "db:reset": "tsx scripts/db-reset.ts",
     "create-superadmin": "tsx scripts/create-superadmin.ts",
     "seed:demo": "tsx scripts/seed-demo.ts",
+    "discord:setup": "node scripts/setup-discord.mjs",
     "test": "tsx --test tests/*.test.ts"
   },
   "engines": {

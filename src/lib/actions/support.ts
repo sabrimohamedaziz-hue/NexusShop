@@ -7,6 +7,7 @@ import { getClientMeta, getCurrentUser } from "@/lib/auth";
 import { formString, emailSchema, limitString, parsePositiveInt } from "@/lib/validation";
 import { ticketNumber } from "@/lib/format";
 import { recordAudit } from "@/lib/audit";
+import { notifySupportTicket } from "@/lib/discord";
 
 export async function createSupportTicketAction(formData: FormData) {
   const user = await getCurrentUser();
@@ -86,6 +87,13 @@ export async function createSupportTicketAction(formData: FormData) {
       ip: meta.ip,
       userAgent: meta.userAgent,
     });
+  });
+
+  await notifySupportTicket({
+    ticketId,
+    ticketNumber: number,
+    subject,
+    hasLinkedOrder: Boolean(order?.id),
   });
 
   revalidatePath("/admin/support");

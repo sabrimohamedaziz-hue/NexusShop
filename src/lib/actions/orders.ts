@@ -12,6 +12,7 @@ import { formatMoney, orderNumber } from "@/lib/format";
 import { recordAudit } from "@/lib/audit";
 import { addOrderEvent } from "@/lib/orders";
 import { appUrl, queueEmail } from "@/lib/email";
+import { notifyNewOrder, notifyPaymentReference } from "@/lib/discord";
 
 const MAX_OPEN_UNPAID_ORDERS = 3;
 
@@ -67,7 +68,7 @@ export async function placeOrderAction(formData: FormData) {
     .filter(Boolean)
     .join("\n");
 
-  const outcome = await transaction(async (): Promise<{ ok: true; orderId: number; total: number } | { ok: false; redirectTo: string }> => {
+  const outcome = await transaction(async (): Promise<{ ok: true; orderId: number; total: number; itemCount: number; paymentMethod: string } | { ok: false; redirectTo: string }> => {
     // Lock the cart first so a double-submitted checkout cannot turn one cart into two orders.
     const lockedCart = await queryOne<{ id: number }>(
       "SELECT id FROM carts WHERE id = ? FOR UPDATE",
@@ -252,7 +253,8 @@ export async function placeOrderAction(formData: FormData) {
       userAgent: meta.userAgent,
     });
     await clearCart(cart.id);
-    return { ok: true, orderId, total };
+    const itemCount = items.reduce((sum, item) => sum + item.quantity, 0);
+    return { ok: true, orderId, total, itemCount, paymentMethod: provider.slug };
   });
 
   if (!outcome.ok) {
@@ -261,10 +263,18 @@ export async function placeOrderAction(formData: FormData) {
 
   const symbol = settings.currency_symbol || "DT";
   const exponent = Number(settings.currency_exponent ?? 3);
+  const totalLabel = formatMoney(outcome.total, settings.currency || "TND", symbol, exponent);
   await queueEmail({
     to: user.email,
     subject: `Order ${number} received — NEXUS SHOP`,
-    body: `Hello ${customerName},\n\nThank you for your order ${number} totaling ${formatMoney(outcome.total, settings.currency || "TND", symbol, exponent)}.\n\nTrack your order and submit your payment reference here:\n${appUrl(`/account/orders/${outcome.orderId}`)}`,
+    body: `Hello ${customerName},\n\nThank you for your order ${number} totaling ${totalLabel}.\n\nTrack your order and submit your payment reference here:\n${appUrl(`/account/orders/${outcome.orderId}`)}`,
+  });
+  await notifyNewOrder({
+    orderId: outcome.orderId,
+    orderNumber: number,
+    totalLabel,
+    itemCount: outcome.itemCount,
+    paymentMethod: outcome.paymentMethod,
   });
 
   revalidatePath("/account/orders");
@@ -283,7 +293,7 @@ export async function submitPaymentReferenceAction(formData: FormData) {
     redirect(`/account/orders/${orderId}?error=Enter%20a%20payment%20reference.`);
   }
   const meta = await getClientMeta();
-  const outcome = await transaction(async (): Promise<{ ok: true } | { ok: false; redirectTo: string }> => {
+  const outcome = await transaction(async (): Promise<{ ok: true; orderNumber: string } | { ok: false; redirectTo: string }> => {
     const order = await queryOne<{ id: number; payment_status: string; fulfillment_status: string; order_number: string }>(
       "SELECT id, payment_status, fulfillment_status, order_number FROM orders WHERE id = ? AND user_id = ? FOR UPDATE",
       [orderId, user.id],
@@ -326,9 +336,10 @@ export async function submitPaymentReferenceAction(formData: FormData) {
       ip: meta.ip,
       userAgent: meta.userAgent,
     });
-    return { ok: true };
+    return { ok: true, orderNumber: order.order_number };
   });
   if (!outcome.ok) redirect(outcome.redirectTo);
+  await notifyPaymentReference({ orderId, orderNumber: outcome.orderNumber });
   revalidatePath(`/account/orders/${orderId}`);
   revalidatePath("/admin/payments");
   redirect(`/account/orders/${orderId}?success=Payment%20reference%20submitted%20for%20verification.`);

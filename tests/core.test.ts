@@ -113,6 +113,23 @@ test("sensitive delivery payloads are encrypted at rest", async () => {
   assert.equal(decryptSensitive(encrypted), plain);
 });
 
+test("discord webhook validation blocks non-Discord hosts and neutralizes mentions", async () => {
+  const { isValidDiscordWebhookUrl, sanitizeDiscordText } = await import("../src/lib/discord");
+  assert.equal(
+    isValidDiscordWebhookUrl("https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz1234"),
+    true,
+  );
+  assert.equal(
+    isValidDiscordWebhookUrl("https://discordapp.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz1234"),
+    true,
+  );
+  assert.equal(isValidDiscordWebhookUrl("https://evil.example/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz1234"), false);
+  assert.equal(isValidDiscordWebhookUrl("http://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz1234"), false);
+  assert.equal(isValidDiscordWebhookUrl("https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz1234?wait=true"), false);
+  assert.equal(isValidDiscordWebhookUrl(undefined), false);
+  assert.equal(sanitizeDiscordText("Hello @everyone\nworld", 20), "Hello @\u200beveryone wor");
+});
+
 test(
   "coupon validation enforces eligibility, intersection, minimums, limits, expiry, and cancelled redemptions",
   { skip: !hasTestDb ? "Set TEST_DATABASE_URL to run Postgres integration tests" : false },
